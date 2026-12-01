@@ -138,7 +138,8 @@ select{background:#0d1014;color:var(--ink);border:1px solid var(--line);border-r
     <div class="node" style="color:var(--pk)"><div class="c">≡</div><div class="n">LOGGER</div><div class="m" id="nLog">—</div></div>
    </div></div></div>
   <div class="panel"><h3>MNQ · 5 min · today<span class="r" id="chartR"></span></h3><div class="chartbox"><canvas id="chart"></canvas></div>
-   <div class="legend"><span><i style="background:var(--cy)"></i>entry</span><span><i style="background:var(--up)"></i>take-profit</span><span><i style="background:none;height:0;border-top:1px dashed var(--gold)"></i>hourly decision</span><span id="lgPos"></span></div></div>
+   <div class="legend"><span><i style="background:var(--cy)"></i>entry</span><span><i style="background:var(--up)"></i>take-profit</span><span><i style="background:none;height:0;border-top:1px dashed var(--gold)"></i>hourly decision</span><span><i style="background:none;height:0;border-top:1px dashed var(--am)"></i>profit lock</span><span><i style="background:none;height:0;border-top:1px dashed var(--down)"></i>daily stop</span><span id="lgPos"></span></div>
+   <div class="legend" id="tradeLine" style="color:var(--fg)"></div></div>
   <div class="panel"><h3>Hourly decisions · why trade or no trade<span class="r" id="decR"></span></h3><div id="decs"></div></div>
   <div class="panel"><h3>Neural shell · market pulse<span class="r" id="neuR"></span></h3><div class="neural"><canvas id="neu"></canvas>
    <div class="decide"><span>decision state</span><b id="dState">—</b><span id="dSub"></span></div></div>
@@ -166,8 +167,12 @@ let S=null,sel=(()=>{try{return localStorage.getItem('termAcct')||''}catch(e){re
 function et(d=new Date()){const p=Object.fromEntries(new Intl.DateTimeFormat('en-US',{timeZone:'America/New_York',weekday:'short',year:'numeric',month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',second:'2-digit',hour12:false}).formatToParts(d).map(x=>[x.type,x.value]));
   return {wd:['Sun','Mon','Tue','Wed','Thu','Fri','Sat'].indexOf(p.weekday),date:p.year+'-'+p.month+'-'+p.day,h:+p.hour%24,m:+p.minute,s:+p.second}}
 function mins(t){return t.h*60+t.m+t.s/60}
-function marketOpen(t=et()){return t.wd>=1&&t.wd<=5&&mins(t)>=570&&mins(t)<960}
-function nextCheck(t=et()){if(t.wd<1||t.wd>5)return null;const m=mins(t);for(let h=10;h<=15;h++){if(h*60>m)return h*60}return null}
+const EARLY=new Set(['2026-11-27','2026-12-24','2027-11-26']);  // NYSE 1:00 PM closes (day after Thanksgiving, Christmas Eve)
+function earlyClose(t=et()){if(EARLY.has(t.date))return true;const tb=typeof todayBars==='function'?todayBars():[];if(!tb.length||!S||!S.online||mins(t)<795)return false;
+  const lt=et(new Date(tb[tb.length-1][0]));return lt.date===t.date&&lt.h*60+lt.m<=775}   // feed stopped at ~1:00 PM on a weekday and the bot is still online
+function closeMin(t=et()){return earlyClose(t)?780:960}
+function marketOpen(t=et()){return t.wd>=1&&t.wd<=5&&mins(t)>=570&&mins(t)<closeMin(t)}
+function nextCheck(t=et()){if(t.wd<1||t.wd>5)return null;const m=mins(t),c=closeMin(t);for(let h=10;h<=15;h++){if(h*60>m&&h*60<c)return h*60}return null}
 function nextStartTxt(t=et()){if(t.wd>=1&&t.wd<=5&&mins(t)<465)return 'today 7:45 AM ET';let n=t.wd,k=0;do{n=(n+1)%7;k++}while(n===0||n===6);return (k===1?'tomorrow':['Sun','Mon','Tue','Wed','Thu','Fri','Sat'][n])+' 7:45 AM ET'}
 const hm=m=>{let h=Math.floor(m/60),mm=Math.round(m%60);return (h>12?h-12:h)+':'+String(mm).padStart(2,'0')+(h>=12?' PM':' AM')};
 /* ---------- data helpers ---------- */
@@ -194,7 +199,7 @@ function render(){if(!S)return;const A=accts(),a=cur(),t=et(),open=marketOpen(t)
   if(so.dataset.o!==opts){so.innerHTML=opts;so.dataset.o=opts}so.style.display=A.length>1?'':'none';
   // header
   const online=!!S.online,anyLive=A.some(x=>x.orders);$('#led').className='led'+(online?' on':'');$('#orb').className='orb'+(online?' on':'');
-  $('#mkt').textContent=!S.paired?'not paired':!online?'bot offline · next start '+nextStartTxt(t):open?'market open · bot running':'bot running · market closed';
+  $('#mkt').textContent=!S.paired?'not paired':!online?'bot offline · next start '+nextStartTxt(t):open?'market open · bot running':earlyClose(t)&&t.wd>=1&&t.wd<=5?'bot running · market closed early (holiday)':'bot running · market closed';
   const md=$('#mode');md.textContent=!online?'OFFLINE':anyLive?'LIVE':'DRY RUN';md.className='mode '+(!online?'off':anyLive?'live':'dry');
   const ag=S.heartbeat_age_s;$('#beat').textContent=ag==null?'':'· last report '+(ag<90?ag+'s':ag<5400?Math.round(ag/60)+'m':ag<172800?Math.round(ag/3600)+'h':Math.round(ag/86400)+'d')+' ago';
   const live=A.filter(x=>x.orders),T=live.length?live:A;let eq=0,today=0,total=0,okE=true;
@@ -215,7 +220,7 @@ function renderAgents(A,a,t,open,online){const tb=todayBars(),last=tb.length?tb[
   const nc=nextCheck(t),m=mins(t);let at='';if(nc!=null){const left=nc-m,mm=Math.floor(left),ss=Math.floor((left-mm)*60);at='next decision <b>'+hm(nc)+'</b> · in <b>'+mm+':'+String(ss).padStart(2,'0')+'</b>';
     $('#bAnalyst').style.width=Math.max(0,100-left/60*100)+'%'}else{at='no more decisions today';$('#bAnalyst').style.width='0'}
   const fast=A.some(x=>x.status&&x.status.fast);const think=nc!=null&&nc-m<1&&online;$('#cAnalyst').textContent=fast?'FAST 5M':think?'THINK':open&&online?'WAIT':'IDLE';$('#cAnalyst').style.color=think||fast?C.vi:C.dim;
-  $('#kAnalyst').innerHTML=at+(fast?' · fast mode on':'');const done=nc==null?(open?6:0):Math.max(0,(nc/60)-10);$('#nAnalyst').textContent=Math.min(6,done)+'/6 checks';
+  $('#kAnalyst').innerHTML=at+(fast?' · fast mode on':'');const tot=closeMin(t)<960?3:6,done=nc==null?(open||(t.wd>=1&&t.wd<=5&&mins(t)>=closeMin(t))?tot:0):Math.max(0,(nc/60)-10);$('#nAnalyst').textContent=Math.min(tot,done)+'/'+tot+' checks';
   // risk
   const ds=dayStartOf(a||{status:{}}),e=a?eqOf(a):null,dstop=num(cs.daily_stop)||800,used=e!=null&&ds!=null&&e<ds?ds-e:0,floor=num(st.floor),room=e!=null&&floor!=null?e-floor:null;
   const halted=st.allowed===false;$('#cRisk').textContent=halted?'HALT':'OK';$('#cRisk').style.color=halted?C.down:C.am;
@@ -232,6 +237,12 @@ function renderAgents(A,a,t,open,online){const tb=todayBars(),last=tb.length?tb[
   const p=num(st.position)||0;$('#dState').textContent=p>0?'LONG':p<0?'SHORT':'FLAT';$('#dState').style.color=p>0?C.up:p<0?C.down:C.dim;
   $('#dSub').innerHTML=p?'open <span class="'+cls(st.open_pnl)+'">'+sgn(st.open_pnl)+'</span>':nc!=null?'next check '+hm(nc):'';
   $('#neuR').textContent=tb.length+' bars · '+(a?short(a):'');$('#chartR').textContent=last?'last '+last[4].toFixed(2):'';
+  const xl=exitLevels(a),f2=v=>v.toLocaleString('en-US',{minimumFractionDigits:2,maximumFractionDigits:2});
+  $('#tradeLine').innerHTML=!xl?(a?'<span class="dim">No open trade on '+esc(short(a))+'.</span>':''):
+    '<span><b class="'+(xl.pos>0?'up':'down')+'">'+(xl.pos>0?'LONG ':'SHORT ')+(xl.eight?Math.abs(xl.pos)+' lot':Math.abs(xl.pos)+' MNQ')+'</b> @ '+f2(xl.avg)+'</span>'+
+    (xl.tp!=null?'<span>take-profit <b class="up">'+f2(xl.tp)+'</b> (+'+usd(xl.tpUsd,0)+')</span>':'<span>take-profit ~0.53% move</span>')+
+    (xl.lock!=null?'<span>profit lock <b style="color:var(--am)">'+f2(xl.lock)+'</b> (keeps '+usd(xl.floorD,0)+' today)</span>':'')+
+    '<span>daily stop <b class="down">'+f2(xl.stop)+'</b> (day −'+usd(xl.dstop,0)+')</span>';
   $('#lgPos').innerHTML=p?'<span class="'+(p>0?'up':'down')+'">'+(p>0?'LONG ':'SHORT ')+Math.abs(p)+' @ '+num(st.avg).toFixed(2)+'</span>':'';
 }
 function renderAccounts(A,a){$('#accR').textContent=A.length+' accounts';
@@ -253,11 +264,12 @@ function renderDecisions(a){const st=(a&&a.status)||{},rows=st.checks||[],by={},
         lv=r.action==='none'?'price <b>'+r.close.toFixed(2)+'</b> · buy above '+r.up.toFixed(2)+' ('+(pu>=0?'+':'')+pu.toFixed(2)+'%) · short below '+r.dn.toFixed(2)+' ('+pd.toFixed(2)+'%)'
           :'price '+r.close.toFixed(2)+' · buy level '+r.up.toFixed(2)+' · short level '+r.dn.toFixed(2)}
       html+='<div class="dec"><span class="at">'+lbl+'</span><span class="ic '+ic[1]+'" style="color:var(--'+(ic[1]==='am'?'am':ic[1]==='sub'?'sub':ic[1])+')">'+ic[0]+'</span><span class="tx"><b>'+ic[2]+'</b> — '+esc(r.reason)+(lv?'<div class="lv">'+lv+'</div>':'')+'</span></div>'}
-    else{const isNext=today&&nc===h*60,past=today&&m>=h*60+1;let txt;
-      if(isNext){const left=nc-m,mm=Math.floor(left),ss=Math.floor((left-mm)*60);txt='<b>Next decision</b> in '+mm+':'+String(ss).padStart(2,'0')+(lastLv?'<div class="lv">last levels: buy above '+lastLv.up.toFixed(2)+' · short below '+lastLv.dn.toFixed(2)+'</div>':'')}
+    else{const isNext=today&&nc===h*60,past=today&&m>=h*60+1,shut=today&&h*60>=closeMin(t);let txt;
+      if(shut)txt='<span class="dim">market closed early (holiday) — no check</span>';
+      else if(isNext){const left=nc-m,mm=Math.floor(left),ss=Math.floor((left-mm)*60);txt='<b>Next decision</b> in '+mm+':'+String(ss).padStart(2,'0')+(lastLv?'<div class="lv">last levels: buy above '+lastLv.up.toFixed(2)+' · short below '+lastLv.dn.toFixed(2)+'</div>':'')}
       else if(past&&rows.length)txt='<span class="dim">no record (bot not reporting at this time)</span>';else txt='<span class="dim">'+(today&&open?'later today':'waiting for the next session')+'</span>';
       html+='<div class="dec'+(isNext?' next':' future')+'"><span class="at">'+lbl+'</span><span class="ic dim">'+(isNext?'⏳':'·')+'</span><span class="tx">'+txt+'</span></div>'}}
-  $('#decs').innerHTML=html;$('#decR').textContent=(a?short(a):'')+' · '+rows.length+'/6 logged'}
+  $('#decs').innerHTML=html;$('#decR').textContent=(a?short(a):'')+' · '+rows.length+'/'+(today&&closeMin(t)<960?3:6)+' logged'}
 function renderStats(a){const E=dedup(evs()).filter(e=>!a||!e.account||e.account===a.account);const fl=E.filter(e=>e.kind==='flat'&&num(e.pnl)!=null&&!/dry run/i.test(e.text||''));
   const w=fl.filter(e=>num(e.pnl)>0),l=fl.filter(e=>num(e.pnl)<=0),best=fl.length?Math.max(...fl.map(e=>num(e.pnl))):null,worst=fl.length?Math.min(...fl.map(e=>num(e.pnl))):null,net=fl.reduce((s,e)=>s+num(e.pnl),0);
   const tr=E.filter(e=>(e.kind==='buy'||e.kind==='sell')&&!/dry run/i.test(e.text||'')).length;
@@ -282,11 +294,22 @@ function drawSpark(){const cv=$('#spark');const [g,w,h]=fit(cv);g.clearRect(0,0,
   g.beginPath();v.forEach((y,i)=>{const X=i/(v.length-1)*w,Y=h-2-(y-mn)/((mx-mn)||1)*(h-4);i?g.lineTo(X,Y):g.moveTo(X,Y)});const up=v[v.length-1]>=v[0];g.strokeStyle=up?C.up:C.down;g.lineWidth=1.5;g.stroke();
   g.lineTo(w,h);g.lineTo(0,h);g.closePath();const gr=g.createLinearGradient(0,0,0,h);gr.addColorStop(0,(up?C.up:C.down)+'44');gr.addColorStop(1,'transparent');g.fillStyle=gr;g.fill()}
 /* candle chart */
+function exitLevels(a){const st=(a&&a.status)||{},cs=st.state||{},pos=num(st.position)||0,avg=num(st.avg),bal=num(st.balance),ds=dayStartOf(a||{status:{}});
+  if(!pos||!avg||bal==null||ds==null)return null;const eight=/eightcap/i.test(a.firm||''),pv=eight?10:2,realized=bal-ds,dstop=num(cs.daily_stop)||800;
+  const banked=num(st.banked)??num(cs.day_banked)??0,frac=num(cs.lock_frac)??0.5,floorD=banked>0&&frac>0?frac*banked:null;
+  const at=d=>avg+(d-realized)/(pos*pv);   // price where the day's P&L equals d
+  const sk=num(st.size_k)||50,today=et().date,rest=evs().find(e=>e.account===a.account&&e.time&&et(new Date(e.time)).date===today&&/Take-profit order resting at/.test(e.text||''));
+  const tpR=rest?num((/resting at ([\d.]+)/.exec(rest.text)||[])[1]):null;   // the bot's actual resting order when known
+  const tp=eight?null:tpR??avg+(pos>0?1:-1)*(600*sk/50)/(Math.abs(pos)*pv),tpUsd=eight?null:Math.abs(tp-avg)*Math.abs(pos)*pv;
+  return {pos,avg,eight,pv,realized,dstop,floorD,lock:floorD!=null?at(floorD):null,stop:at(-dstop),tp,tpUsd}}
 function drawChart(){const cv=$('#chart');const [g,w,h]=fit(cv);g.clearRect(0,0,w,h);const tb=todayBars();
   if(!tb.length){g.fillStyle=C.dim;g.font='12px JetBrains Mono';g.fillText('waiting for today\'s first bars…',14,24);return}
   const a=cur(),st=(a&&a.status)||{},pos=num(st.position)||0,avg=num(st.avg);const lead=accts()[0];const sameInst=!a||!lead||a.account===lead.account;
   let lo=Math.min(...tb.map(b=>b[3])),hi=Math.max(...tb.map(b=>b[2]));let tp=null;
-  if(pos&&avg&&sameInst){const sk=num(st.size_k)||50,tpd=600*sk/50,pv=2;tp=avg+(pos>0?1:-1)*tpd/(Math.abs(pos)*pv);lo=Math.min(lo,avg,tp);hi=Math.max(hi,avg,tp)}
+  const xl=sameInst?exitLevels(a):null;
+  if(pos&&avg&&sameInst){const sk=num(st.size_k)||50,tpd=600*sk/50,pv=2;tp=avg+(pos>0?1:-1)*tpd/(Math.abs(pos)*pv);lo=Math.min(lo,avg,tp);hi=Math.max(hi,avg,tp);
+    if(xl&&xl.tp!=null){tp=xl.tp;lo=Math.min(lo,tp);hi=Math.max(hi,tp)}
+    if(xl){for(const v of [xl.lock,xl.stop])if(v!=null&&Math.abs(v-avg)<(hi-lo)*3){lo=Math.min(lo,v);hi=Math.max(hi,v)}}}
   const pad=(hi-lo)*0.08||5;lo-=pad;hi+=pad;const L=8,R=58,T=8,B=20,W=w-L-R,H=h-T-B,n=78,cw=W/n,Y=p=>T+(hi-p)/(hi-lo)*H;
   g.strokeStyle='#ffffff0d';g.fillStyle=C.dim;g.font='10px JetBrains Mono';for(let i=0;i<=4;i++){const p=lo+(hi-lo)*i/4,y=Y(p);g.beginPath();g.moveTo(L,y);g.lineTo(L+W,y);g.stroke();g.fillText(p.toFixed(0),L+W+6,y+3)}
   const t0=new Date(tb[0][0]);const idx=b=>{const tt=et(new Date(b[0]));return Math.round((tt.h*60+tt.m-570)/5)};
@@ -297,7 +320,8 @@ function drawChart(){const cv=$('#chart');const [g,w,h]=fit(cv);g.clearRect(0,0,
   g.strokeStyle='#ffffff33';g.setLineDash([2,3]);g.beginPath();g.moveTo(L,ly);g.lineTo(L+W,ly);g.stroke();g.setLineDash([]);
   g.fillStyle=lastB[4]>=tb[0][1]?C.up:C.down;g.fillRect(L+W+2,ly-8,R-4,16);g.fillStyle='#06070d';g.font='bold 10px JetBrains Mono';g.fillText(lastB[4].toFixed(2),L+W+5,ly+4);
   g.beginPath();g.arc(lx,ly,3+ph*10,0,7);g.strokeStyle='rgba(255,255,255,'+(1-ph)*.6+')';g.stroke();
-  if(pos&&avg&&sameInst){[[avg,C.cy,'entry'],[tp,C.up,'TP']].forEach(([p,c,l])=>{const y=Y(p);g.strokeStyle=c;g.lineWidth=1.2;g.beginPath();g.moveTo(L,y);g.lineTo(L+W,y);g.stroke();g.lineWidth=1;g.fillStyle=c;g.font='10px JetBrains Mono';g.fillText(l+' '+p.toFixed(2),L+4,y-4)})}}
+  if(pos&&avg&&sameInst){[[avg,C.cy,'entry'],[tp,C.up,'TP']].forEach(([p,c,l])=>{const y=Y(p);g.strokeStyle=c;g.lineWidth=1.2;g.beginPath();g.moveTo(L,y);g.lineTo(L+W,y);g.stroke();g.lineWidth=1;g.fillStyle=c;g.font='10px JetBrains Mono';g.fillText(l+' '+p.toFixed(2),L+4,y-4)});
+    if(xl)[[xl.lock,C.am,'lock'],[xl.stop,C.down,'stop']].forEach(([p,c,l])=>{if(p==null||p<lo||p>hi)return;const y=Y(p);g.strokeStyle=c;g.setLineDash([5,4]);g.beginPath();g.moveTo(L,y);g.lineTo(L+W,y);g.stroke();g.setLineDash([]);g.fillStyle=c;g.font='10px JetBrains Mono';g.fillText(l+' '+p.toFixed(2),L+W-90,y-4)})}}
 /* flow particles */
 const flowP=[];function drawFlow(dt){const cv=$('#flowCv');const [g,w,h]=fit(cv);g.clearRect(0,0,w,h);const xs=[.1,.3,.5,.7,.9].map(f=>f*w),y=h*0.36,cols=[C.cy,C.vi,C.am,C.up,C.pk];
   for(let i=0;i<4;i++){const gr=g.createLinearGradient(xs[i],0,xs[i+1],0);gr.addColorStop(0,cols[i]+'55');gr.addColorStop(1,cols[i+1]+'55');g.strokeStyle=gr;g.lineWidth=2;g.beginPath();g.moveTo(xs[i]+26,y);g.lineTo(xs[i+1]-26,y);g.stroke()}
