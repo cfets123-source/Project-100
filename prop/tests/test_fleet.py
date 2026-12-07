@@ -471,3 +471,72 @@ def test_wait_for_next_step_polls_every_few_seconds_then_returns():
     clock["t"] = 0.0
     worker.wait_for_next_step(Broken(), 15, 3, sleep=sleep, now=lambda: clock["t"])   # never stops the bot
     assert clock["t"] == 15
+
+
+def _first_trade(api, f, d):
+    """run day d and return (time, order count) of the first order the bot places, or None."""
+    n = len(api.orders)
+    t = dt.datetime.combine(d, dt.time(9, 26), ET)
+    while t.time() < dt.time(16, 0):
+        api.now = t
+        f.step()
+        if len(api.orders) > n:
+            return t
+        t += dt.timedelta(minutes=1)
+    return None
+
+
+def test_skeptic_never_changes_a_normal_day(tmp_path):
+    api = FakeMultiAPI(trading_days(45), [Acct(1, "50KTC-A", 50000.0)])
+    f = fleet(tmp_path, api)
+    b = f.bots[0]
+    seen = 0
+    for d in sorted(api.days)[25:40]:
+        bars = {t: v for t, v in api.days[d].items()}
+        for t in sorted(bars):
+            if is_check := (t.minute == 55 and 9 <= t.hour <= 14):
+                assert b.skeptic({k: v for k, v in bars.items() if k <= t}, t, bars[t][3]) is None
+                seen += 1
+    assert seen > 50
+
+
+def test_skeptic_blocks_entries_on_gappy_data_or_a_bad_price():
+    api = FakeMultiAPI(trading_days(45), [Acct(1, "50KTC-A", 50000.0)])
+    import tempfile
+    f = fleet(__import__("pathlib").Path(tempfile.mkdtemp()), api)
+    b = f.bots[0]
+    d = sorted(api.days)[30]
+    bars = dict(api.days[d])
+    t = dt.time(10, 55)
+    gappy = {k: v for k, v in bars.items() if k <= t and not (dt.time(10, 0) <= k <= dt.time(10, 20))}
+    assert "gaps" in b.skeptic(gappy, t, bars[t][3])
+    assert "disagrees" in b.skeptic(bars, t, bars[t][3] * 1.05)
+
+    class Wide:
+        def spread_frac(self):
+            return 0.002
+    b.api = Wide()
+    assert "spread" in b.skeptic(bars, t, bars[t][3])
+
+    class NoQuote:
+        def spread_frac(self):
+            raise ConnectionError("down")
+    b.api = NoQuote()
+    assert "no live quote" in b.skeptic(bars, t, bars[t][3])
+
+
+def test_skeptic_veto_skips_the_entry_and_logs_why(tmp_path, monkeypatch):
+    api = FakeMultiAPI(trading_days(45), [Acct(1, "50KTC-A", 50000.0)])
+    f = fleet(tmp_path, api)
+    days = sorted(api.days)
+    def trades_on(x):
+        a2 = FakeMultiAPI(api.days, [Acct(1, "50KTC-A", 50000.0)])
+        (tmp_path / x.isoformat()).mkdir()
+        return _first_trade(a2, fleet(tmp_path / x.isoformat(), a2), x)
+    d = next(x for x in days[25:44] if trades_on(x))
+    b = f.bots[0]
+    monkeypatch.setattr(type(b), "skeptic", lambda self, bars, t, price: "test veto")
+    assert _first_trade(api, f, d) is None
+    log = b.state.check_log
+    assert any(v["action"] == "skip" and "skeptic" in v["reason"] for v in log.values()), log
+    assert any("Skeptic blocked" in e["text"] for e in b.events)
