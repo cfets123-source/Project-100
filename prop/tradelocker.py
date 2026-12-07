@@ -188,6 +188,12 @@ class TradeLockerAccount:
         ask, bid = self.tl.quote(self.instr)
         return (ask + bid) / 2
 
+    def spread_frac(self):
+        """Current bid/ask spread as a fraction of the mid price (the bot's skeptic check blocks entries when wide)."""
+        ask, bid = self.tl.quote(self.instr)
+        mid = (ask + bid) / 2
+        return (ask - bid) / mid if mid > 0 else 1.0
+
     def positions(self, account_id=None):
         rows = [p for p in self.tl.positions() if int(p.get("tradableInstrumentId") or 0) == self.iid]
         sides = {str(p.get("side")).lower() for p in rows}

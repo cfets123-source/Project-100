@@ -385,6 +385,30 @@ class Bot:
         self.event("day", "Take-profit order resting at %.2f (+$%d)" % (price, tp), price, abs(pos))
 
     # --- execution -------------------------------------------------------------------------------------------
+    SKEPTIC_MAX_MISSING = 2          # 5-min bars missing from today's data before the check
+    SKEPTIC_MAX_SPREAD = 0.0005      # CFD bid/ask spread above 0.05% of price (normal Eightcap NDX100 ~0.005%)
+    SKEPTIC_MAX_GAP = 0.02           # account price more than 2% away from the signal bars (broken or stale feed)
+
+    def skeptic(self, bars, t, price):
+        """Independent veto before any new position: returns a reason to block it, or None. It checks the evidence the
+        signal was built on, not the signal itself, so in normal conditions it never changes a decision."""
+        want = (t.hour * 60 + t.minute - (OPEN.hour * 60 + OPEN.minute)) // 5 + 1
+        have = sum(1 for b in bars if b <= t)
+        if want - have > self.SKEPTIC_MAX_MISSING:
+            return "price data has gaps (%d of %d bars before this check)" % (have, want)
+        close = bars[t][3] if t in bars else None
+        if close and price and abs(price / close - 1) > self.SKEPTIC_MAX_GAP:
+            return "account price %.2f disagrees with the signal data %.2f" % (price, close)
+        spread = getattr(self.api, "spread_frac", None)
+        if spread:
+            try:
+                sp = spread()
+            except Exception as e:  # noqa: BLE001 - no quote is itself a reason not to open a trade
+                return "no live quote (%s)" % type(e).__name__
+            if sp > self.SKEPTIC_MAX_SPREAD:
+                return "spread too wide (%.3f%% of price)" % (sp * 100)
+        return None
+
     def go_to(self, target_sign, price, reason, tag):
         pos, _ = self.position()
         n = self.size(price)
@@ -573,6 +597,22 @@ class Bot:
                     continue
                 target = decide(self.history, bars, t, sign, fast)
                 lv = bands(self.history, bars, t)
+                if target and target != sign:      # a new entry or a reversal: the skeptic may veto it (never an exit)
+                    doubt = self.skeptic(bars, t, price)
+                    if doubt:
+                        self.event("skip", "Skeptic blocked a %s at the %s check: %s" % (
+                            "buy" if target > 0 else "short", t.strftime("%H:%M"), doubt))
+                        if sign:   # the signal flipped against the open trade: still get out, just don't reverse
+                            self.go_to(0, price, "NOISE check %s (skeptic: exit only)" % t.strftime("%H:%M"),
+                                       "noise-%s-%s-%s-+0" % (self.aid, today.isoformat(), t.strftime("%H%M")))
+                            self.log_check(t, "exit", "the trend flipped, but the skeptic blocked the reversal: %s" % doubt,
+                                           lv, force=True)
+                            sign = 0
+                        else:
+                            self.log_check(t, "skip", "skeptic blocked the %s: %s" % (
+                                "buy" if target > 0 else "short", doubt), lv, force=True)
+                        self.done.add(t)
+                        continue
                 if target is not None and target != sign:
                     # the tag is unique per decision, so a retry after an unknown outcome cannot double the order
                     try:
