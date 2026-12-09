@@ -110,6 +110,8 @@ def build(db, equities: dict, now: dt.datetime | None = None, *, persist: bool =
     prev = _get(db, "nightly_equity") or {}
     accounts = []
     for mode, label, strategy, _ in ACCOUNTS:
+        if mode == "binance" and not equities.get(mode):
+            label = "Binance.US crypto (live mode, not funded)"   # the worker is set to live but the account holds $0
         a = review_account(db, mode, label, strategy, equity=equities.get(mode), now=now, prev_equity=prev.get(mode))
         if a:
             accounts.append(a)
