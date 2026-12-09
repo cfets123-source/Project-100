@@ -1074,9 +1074,13 @@ def live_activity(limit: int = Query(default=80, ge=1, le=200), db: Session = De
     """Recent live-worker audit events; contains no credentials or order authority."""
     events = (db.query(models.AuditLogEntry)
               .filter((models.AuditLogEntry.event_type.like("alpaca_live%")) |
-                      (models.AuditLogEntry.event_type == "risk_decision"))
+                      (models.AuditLogEntry.event_type == "risk_decision") |
+                      (models.AuditLogEntry.event_type.like("allocator_%")))
               .order_by(models.AuditLogEntry.timestamp.desc(), models.AuditLogEntry.id.desc())
-              .limit(limit).all())
+              .limit(limit * 3).all())
+    # the allocator logs paper and live under the same event names: only the live account's belong here
+    events = [e for e in events if not e.event_type.startswith("allocator_")
+              or ((e.payload or {}).get("mode") == "live" and e.event_type != "allocator_crypto_review")][:limit]
     return {"events": [{"id": event.id, "timestamp": event.timestamp,
                         "type": event.event_type, "actor": event.actor,
                         "payload": event.payload} for event in events]}
@@ -1123,6 +1127,42 @@ def allocator_lots(mode: str = Query(default="live", pattern="^(live|paper|binan
                     "status": r.status, "opened_on": r.opened_on, "closed_on": r.closed_on,
                     "exit_reason": r.exit_reason, "exit_price": r.exit_price, "pnl": pnl})
     return {"mode": mode, "lots": out}
+
+
+_ALLOC_STATUS = {"at": 0.0, "data": None}
+
+
+@app.get("/allocator/status", dependencies=[Depends(require_dashboard_access)])
+def allocator_status(db: Session = Depends(get_db)):
+    """Read-only: whether the live allocator's TQQQ core rule is on, and why idle cash is waiting."""
+    from datetime import timedelta
+    from app.runtime import allocator_worker as aw
+    now = time.time()
+    if _ALLOC_STATUS["data"] and now - _ALLOC_STATUS["at"] < 600:
+        return _ALLOC_STATUS["data"]
+    try:
+        adapter, _ = alpaca_connection.load_read_only_adapter(db, settings.BROKER_TOKEN_ENCRYPTION_KEY, paper=False)
+        today = datetime.now(timezone.utc).date()
+        bars = [b for b in adapter.get_daily_bars("QQQ", (today - timedelta(days=420)).isoformat(), today.isoformat())
+                if str(b["timestamp"])[:10] < today.isoformat()]
+        closes = [float(b["close"]) for b in bars]
+        sma = sum(closes[-200:]) / 200 if len(closes) >= 200 else None
+        last = closes[-1] if closes else None
+        st = db.query(models.AllocatorState).filter_by(mode="live").first()
+        core_on = bool(sma and last and last > sma)
+        halted = bool(st and st.halted)
+        data = {"core_on": core_on and not halted, "qqq_close": last, "qqq_sma200": round(sma, 2) if sma else None,
+                "close_date": str(bars[-1]["timestamp"])[:10] if bars else None, "halted": halted,
+                "peak_equity": st.peak_equity if st else None, "floor_equity": 50.0,
+                "core_symbol": getattr(aw, "CORE_SYMBOL", "TQQQ"),
+                "reason": ("halted: %s" % st.reason) if halted else
+                          ("QQQ %.2f is above its 200-day average %.2f" % (last, sma) if core_on else
+                           "QQQ %.2f is below its 200-day average %.2f" % (last, sma) if sma else "not enough QQQ history"),
+                "as_of": datetime.now(timezone.utc).isoformat()}
+    except Exception as exc:
+        raise HTTPException(status_code=503, detail=f"allocator status unavailable: {type(exc).__name__}") from exc
+    _ALLOC_STATUS.update(at=now, data=data)
+    return data
 
 
 def _audited_live_trade_ids(db: Session) -> set[str]:

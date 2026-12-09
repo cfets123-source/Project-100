@@ -149,7 +149,7 @@ select{background:#0d1014;color:var(--ink);border:1px solid var(--line);border-r
  <div class="col">
   <div class="panel"><h3>Accounts<span class="r" id="accR"></span></h3><table><thead><tr><th>Firm</th><th>Now</th><th>Today</th><th>Total</th></tr></thead><tbody id="accBody"></tbody></table></div>
   <div class="panel"><h3>Challenge score<span class="r" id="ringR"></span></h3><div class="ringwrap"><canvas id="ring"></canvas><div class="kv" id="ringKv"></div></div></div>
-  <div class="panel"><h3>Stats from the feed<span class="r">last 100 events</span></h3><div class="stats" id="stats"></div></div>
+  <div class="panel"><h3>Stats from the feed<span class="r">last 100 dashboard events · not the full account history (see Accounts for totals)</span></h3><div class="stats" id="stats"></div></div>
   <div class="panel"><h3>$ tail -f bot.log<span class="r" id="logR"></span></h3><div class="log" id="log"></div></div>
  </div>
 </div>
