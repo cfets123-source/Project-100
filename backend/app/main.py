@@ -1136,7 +1136,6 @@ _ALLOC_STATUS = {"at": 0.0, "data": None}
 def allocator_status(db: Session = Depends(get_db)):
     """Read-only: whether the live allocator's TQQQ core rule is on, and why idle cash is waiting."""
     from datetime import timedelta
-    from app.runtime import allocator_worker as aw
     now = time.time()
     if _ALLOC_STATUS["data"] and now - _ALLOC_STATUS["at"] < 600:
         return _ALLOC_STATUS["data"]
@@ -1148,13 +1147,13 @@ def allocator_status(db: Session = Depends(get_db)):
         closes = [float(b["close"]) for b in bars]
         sma = sum(closes[-200:]) / 200 if len(closes) >= 200 else None
         last = closes[-1] if closes else None
-        st = db.query(models.AllocatorState).filter_by(mode="live").first()
+        st = db.query(models.AllocatorState).filter(models.AllocatorState.mode == "live").first()
         core_on = bool(sma and last and last > sma)
         halted = bool(st and st.halted)
         data = {"core_on": core_on and not halted, "qqq_close": last, "qqq_sma200": round(sma, 2) if sma else None,
                 "close_date": str(bars[-1]["timestamp"])[:10] if bars else None, "halted": halted,
                 "peak_equity": st.peak_equity if st else None, "floor_equity": 50.0,
-                "core_symbol": getattr(aw, "CORE_SYMBOL", "TQQQ"),
+                "core_symbol": "TQQQ",
                 "reason": ("halted: %s" % st.reason) if halted else
                           ("QQQ %.2f is above its 200-day average %.2f" % (last, sma) if core_on else
                            "QQQ %.2f is below its 200-day average %.2f" % (last, sma) if sma else "not enough QQQ history"),
