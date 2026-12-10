@@ -840,6 +840,13 @@ def prop_command_close(db: Session = Depends(get_db)):
     return prop_feed.request_close(db)
 
 
+@app.post("/prop/command/lock", dependencies=[Depends(require_dashboard_access)])
+def prop_command_lock(db: Session = Depends(get_db)):
+    """Owner's "Lock" button: the Mac bot puts a stop at the broker just behind the live price that trails it."""
+    from app.services import prop_feed
+    return prop_feed.request_close(db, kind="lock_now")
+
+
 @app.get("/prop/state", dependencies=[Depends(require_dashboard_access)])
 def prop_state(db: Session = Depends(get_db)):
     from app.services import prop_feed

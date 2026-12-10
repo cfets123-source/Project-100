@@ -124,7 +124,8 @@ select{background:#0d1014;color:var(--ink);border:1px solid var(--line);border-r
   <div class="agent a-log" id="agLog"><div class="t">≡ LOGGER<span class="chip" id="cLog">WRITE</span></div>
     <div class="s">every decision written down</div><div class="k" id="kLog">—</div></div>
   <div class="agent a-you"><div class="t">◉ YOU<span class="chip" id="cYou">READING</span></div>
-    <div class="s">one button: close the open trade now, keep trading</div>
+    <div class="s">LOCK = stop at the broker that trails the price · CLOSE = exit now · both keep trading</div>
+    <button class="closebtn" id="lockNow" style="margin-bottom:6px">LOCK PROFIT (TRAILING)</button>
     <button class="closebtn" id="closeNow">CLOSE TRADE NOW</button><div class="k" id="cmdTxt" style="margin-top:6px;color:var(--sub)"></div></div>
  </div>
 
@@ -281,11 +282,16 @@ function renderLog(){const E=dedup(evs()).slice(0,40);const key=E.map(e=>e.id).j
    return '<div class="ln"><span class="tm">'+tt+'</span><span class="k-'+esc(e.kind)+'">'+esc(String(e.kind||'').toUpperCase().padEnd(6,' '))+'</span> <span class="dim">'+esc(acc)+'</span>'+esc(e.text)+(e.n>1?' <span class="dim">(×'+e.n+' attempts)</span>':'')+'</div>'}).join('')+'<div class="ln"><span class="cursor"></span></div>';
   $('#logR').textContent='line #'+evs().length}
 function renderCmd(A){const c=S.command,el=$('#cmdTxt'),btn=$('#closeNow'),anyPos=A.some(x=>x.orders&&num(x.status.position));
-  btn.disabled=!S.online||!anyPos;btn.textContent=anyPos?'CLOSE TRADE NOW':'NO OPEN TRADE';$('#cYou').textContent=c&&c.status==='pending'?'SENT':'READING';
+  btn.disabled=!S.online||!anyPos;btn.textContent=anyPos?'CLOSE TRADE NOW':'NO OPEN TRADE';
+  const lk=A.filter(x=>x.orders&&num(x.status.position)&&x.status.trail_stop),lb=$('#lockNow');lb.disabled=!S.online||!anyPos;
+  lb.textContent=lk.length?'LOCKED · stop '+lk.map(x=>Number(x.status.trail_stop).toFixed(2)).join(' / ')+' (trailing)':(anyPos?'LOCK PROFIT (TRAILING)':'NO OPEN TRADE');$('#cYou').textContent=c&&c.status==='pending'?'SENT':'READING';
   if(!c){el.textContent='';return}const age=(Date.now()-new Date(c.requested_at).getTime())/1000;if(age>3600){el.textContent='';return}
-  el.textContent=c.status==='pending'?'Close requested — waiting for the Mac…':c.status==='done'?'Done: '+(c.result||'closed')+' · trading continues (5-min checks today)':c.status==='expired'?'Request expired — the Mac did not answer in 3 minutes.':''}
+  const what=c.kind==='lock_now'?'Lock':'Close';
+  el.textContent=c.status==='pending'?what+' requested — waiting for the Mac…':c.status==='done'?'Done: '+(c.result||'closed')+' · trading continues (5-min checks today)':c.status==='expired'?'Request expired — the Mac did not answer in 3 minutes.':''}
 $('#closeNow').onclick=async()=>{if(!confirm('Close the open trade on every LIVE account now?\nThe bot keeps trading afterwards (5-minute checks for the rest of today).'))return;
   try{const r=await fetch('/prop/command/close',{method:'POST',credentials:'same-origin'});if(!r.ok)throw 0;$('#cmdTxt').textContent='Close requested — waiting for the Mac (about 15 s)…'}catch(e){$('#cmdTxt').textContent='Could not send — try again.'}load()};
+$('#lockNow').onclick=async()=>{if(!confirm('LOCK the open trade on every LIVE account?\nA stop goes to the broker just behind the live price (about $30 per MNQ) and follows the price while it moves your way. The broker closes the trade the instant price turns - no click lag. The bot keeps trading afterwards.'))return;
+  try{const r=await fetch('/prop/command/lock',{method:'POST',credentials:'same-origin'});if(!r.ok)throw 0;$('#cmdTxt').textContent='Lock requested — waiting for the Mac (a few seconds)…'}catch(e){$('#cmdTxt').textContent='Could not send — try again.'}load()};
 $('#acctSel').onchange=e=>{sel=e.target.value;try{localStorage.setItem('termAcct',sel)}catch(x){}render();drawChart()};
 /* ---------- canvas helpers ---------- */
 function fit(cv){const r=cv.getBoundingClientRect(),d=window.devicePixelRatio||1;if(cv.width!==Math.round(r.width*d)||cv.height!==Math.round(r.height*d)){cv.width=Math.round(r.width*d);cv.height=Math.round(r.height*d)}const g=cv.getContext('2d');g.setTransform(d,0,0,d,0,0);return [g,r.width,r.height]}
