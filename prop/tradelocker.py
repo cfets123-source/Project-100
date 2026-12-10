@@ -152,6 +152,11 @@ class TradeLocker:
         out = self._req("post", "/trade/accounts/%s/orders" % self.account_id, body=body, retries=0)
         return int(out["d"]["orderId"])
 
+    def modify_position(self, position_id, stop_loss):
+        """Attach/move the broker-side stop-loss of one open position (absolute price). Position-linked, so it is
+        removed with the position and can never open a new one (safe on hedging accounts)."""
+        self._req("patch", "/trade/positions/%s" % position_id, body={"stopLoss": float(stop_loss)}, retries=0)
+
     def delete_order(self, order_id):
         self._req("delete", "/trade/orders/%s" % order_id, retries=0)
 
@@ -237,6 +242,24 @@ class TradeLockerAccount:
 
     def cancel(self, account_id, order_id):
         self.tl.delete_order(order_id)
+
+    def set_stop_loss(self, price):
+        """Emergency stop at the broker on every open position of the CFD (2026-12-09: protects the account while the
+        Mac is asleep or offline). Returns the number of positions changed; unchanged positions are not re-sent."""
+        if not hasattr(self, "_sl"):
+            self._sl = {}
+        price = round(float(price), 2)
+        rows = [p for p in self.tl.positions() if int(p.get("tradableInstrumentId") or 0) == self.iid]
+        rows = [p for p in rows if p.get("id") is not None]
+        live = {p["id"] for p in rows}
+        self._sl = {k: v for k, v in self._sl.items() if k in live}
+        n = 0
+        for p in rows:
+            if self._sl.get(p["id"]) != price:
+                self.tl.modify_position(p["id"], price)
+                self._sl[p["id"]] = price
+                n += 1
+        return n
 
 
 def load_config(path):

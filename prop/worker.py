@@ -24,7 +24,7 @@ from zoneinfo import ZoneInfo
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from guard import ChallengeState, apply_rules, check, new_day, size_k  # noqa: E402
 from noise import LAST, OPEN, bands, decide, is_check, is_fast_check, vol_scale  # noqa: E402
-from topstepx import LIMIT, BUY, LONG, SELL, TopstepX, TopstepXError  # noqa: E402
+from topstepx import LIMIT, STOP, BUY, LONG, SELL, TopstepX, TopstepXError  # noqa: E402
 import relay as relaymod  # noqa: E402
 import london as londonmod  # noqa: E402
 import news as newsmod  # noqa: E402
@@ -167,6 +167,23 @@ class Market:
         if self._bars[0] != key:
             self._bars = (key, self.api.bars(self.cid, start, iso(now)))
         return self._bars[1]
+
+    def live_price(self, now):
+        """Latest traded price from 1-minute bars including the bar still forming (2026-12-10: P&L, profit lock and
+        the dashboard used the last COMPLETED 5-min close, up to 5 minutes old - the owner saw +$416 while the market
+        was already ~33 points away). Decisions still use completed 5-min bars, exactly as researched."""
+        key = int(now.timestamp() // 3)
+        if getattr(self, "_live", (None, None))[0] != key:
+            p = None
+            try:
+                raw = self.api.bars(self.cid, iso(now - dt.timedelta(minutes=10)), iso(now), minutes=1, limit=20,
+                                    partial=True)
+                if raw:
+                    p = float(max(raw, key=lambda b: b["t"])["c"])
+            except Exception as e:  # noqa: BLE001 - fall back to the 5-min close
+                log.warning("live price unavailable: %s", e)
+            self._live = (key, p)
+        return self._live[1]
 
     def last_price(self):
         bars = self._bars[1] or []
@@ -384,6 +401,136 @@ class Bot:
         self.api.limit(self.aid, self.cid, side, abs(pos), price)
         self.event("day", "Take-profit order resting at %.2f (+$%d)" % (price, tp), price, abs(pos))
 
+    EMERGENCY_STOP_MARGIN = 0.25     # broker stop sits 25% of the daily stop beyond the bot's own daily stop
+    EMERGENCY_STOP_FLOOR_GAP = 25.0  # and always at least $25 inside the firm's hard loss limit
+
+    def emergency_stop_price(self, pos, avg, bal):
+        """Broker-side stop price for the open position: loses (daily-stop room + margin), capped just inside the
+        firm's loss floor. Only fires when the bot itself could not act (Mac asleep/offline, lost connection)."""
+        if not pos or not avg or bal is None:
+            return None
+        st = self.state
+        day_room = st.daily_stop + (bal - st.day_start_balance) + self.EMERGENCY_STOP_MARGIN * st.daily_stop
+        loss = min(day_room, bal - st.floor - self.EMERGENCY_STOP_FLOOR_GAP)
+        if loss <= 0:
+            return None
+        move = loss / (abs(pos) * self.point_value)
+        tick = self.tick or 0.01
+        raw = avg - move if pos > 0 else avg + move
+        return round((math.ceil(raw / tick) if pos > 0 else math.floor(raw / tick)) * tick, 6)
+
+    LOCK_GAP_FRAC = 0.0006   # LOCK button: the broker stop trails ~0.06% behind the live price (~16 MNQ points, ~$32/contract)
+
+    def live_px(self, now):
+        if self.price_fn:
+            return self.price_fn()
+        if self.market is not None:
+            lp = self.market.live_price(now)
+            if lp:
+                return lp
+        return (self.last_status or {}).get("price")
+
+    def trail_active(self):
+        st = self.state
+        return bool(st.trail_side) and st.trail_day == st.day
+
+    def _lock_orders(self):
+        if not self.orders or not hasattr(self.api, "stop"):
+            return []
+        return [o for o in self.api.open_orders(self.aid) if o.get("contractId") == self.cid and o.get("type") == STOP]
+
+    def cancel_lock_orders(self):
+        for o in self._lock_orders():
+            self.api.cancel(self.aid, o["id"])
+
+    def start_lock(self, now):
+        """Owner pressed LOCK: put a stop at the broker just behind the live price; it then trails the price."""
+        pos, avg = self.position()
+        if not pos:
+            return None
+        px = self.live_px(now)
+        if not px:
+            raise TopstepXError("no live price for the lock")
+        st = self.state
+        st.trail_day, st.trail_side, st.trail_stop = st.day, (1 if pos > 0 else -1), 0.0
+        st.trail_gap = round(px * self.LOCK_GAP_FRAC, 2)
+        self.manage_lock(now, px)
+        open_pnl = (px - avg) * pos * self.point_value
+        locked = (st.trail_stop - avg) * pos * self.point_value if st.trail_stop else None
+        self.event("day", "LOCK on: stop at the broker %.2f (keeps ~$%.0f of +$%.0f open), trails %.2f behind the price"
+                   % (st.trail_stop, locked or 0, open_pnl, st.trail_gap), st.trail_stop, abs(pos))
+        return st.trail_stop
+
+    def manage_lock(self, now, px=None):
+        """Trail the LOCK stop with the price (never loosen it); clear it once the position is gone."""
+        st = self.state
+        if not self.trail_active():
+            return
+        pos, avg = self.position()
+        if not pos or (pos > 0) != (st.trail_side > 0):
+            try:
+                self.cancel_lock_orders()
+            finally:
+                if st.trail_stop and not pos:
+                    self.event("flat", "LOCK stop closed the trade at the broker (~%.2f)" % st.trail_stop, st.trail_stop)
+                st.trail_side, st.trail_stop = 0, 0.0
+            return
+        px = px or self.live_px(now)
+        if not px:
+            return
+        tick = self.tick or 0.25
+        if pos > 0:
+            want = math.floor((px - st.trail_gap) / tick) * tick
+            if st.trail_stop and px <= st.trail_stop:   # price already through the lock (broker stop not filled yet)
+                self.flatten(px, "LOCK level %.2f reached" % st.trail_stop)
+                st.trail_side, st.trail_stop = 0, 0.0
+                return
+            if not st.trail_stop or want >= st.trail_stop + 2 * tick:
+                st.trail_stop = round(want, 6)
+        else:
+            want = math.ceil((px + st.trail_gap) / tick) * tick
+            if st.trail_stop and px >= st.trail_stop:
+                self.flatten(px, "LOCK level %.2f reached" % st.trail_stop)
+                st.trail_side, st.trail_stop = 0, 0.0
+                return
+            if not st.trail_stop or want <= st.trail_stop - 2 * tick:
+                st.trail_stop = round(want, 6)
+        if hasattr(self.api, "stop") and self.orders:   # TopstepX: one resting stop order of our own
+            side = SELL if pos > 0 else BUY
+            have = self._lock_orders()
+            if len(have) == 1 and have[0].get("side") == side and abs(float(have[0].get("size") or 0) - abs(pos)) < 1e-9:
+                if abs(float(have[0].get("stopPrice") or 0) - st.trail_stop) > 1e-9:
+                    self.api.modify_stop(self.aid, have[0]["id"], st.trail_stop)
+                return
+            for o in have:
+                self.api.cancel(self.aid, o["id"])
+            try:
+                self.api.stop(self.aid, self.cid, side, abs(pos), st.trail_stop)
+            except TopstepXError as e:   # rejected (e.g. price already past it): close now instead
+                log.warning("lock stop rejected (%s) - closing at market", e)
+                self.flatten(px, "LOCK: broker refused the stop, closed at market")
+                st.trail_side, st.trail_stop = 0, 0.0
+        # TradeLocker accounts: manage_stop() sends trail_stop as the position's stop-loss
+
+    def manage_stop(self):
+        """Keep the emergency stop attached at the broker (accounts whose API supports a position-linked stop)."""
+        if not self.orders or not hasattr(self.api, "set_stop_loss"):
+            return
+        pos, avg = self.position()
+        price = self.emergency_stop_price(pos, avg, getattr(self, "cur_bal", None))
+        if self.trail_active() and self.state.trail_stop and pos and (pos > 0) == (self.state.trail_side > 0):
+            if self.api.set_stop_loss(self.state.trail_stop):   # LOCK is always tighter than the emergency stop
+                self._estop = None
+            return
+        if price is None:
+            return
+        last = getattr(self, "_estop", None)
+        if last and last[0] == (pos > 0) and abs(price - last[1]) < 0.0005 * avg:
+            return  # tiny balance drifts (cents) don't move the stop - avoids resending it every few seconds
+        self._estop = (pos > 0, price)
+        if self.api.set_stop_loss(price):
+            self.event("day", "Emergency stop at the broker: %.2f (only used if the bot is offline)" % price, price, abs(pos))
+
     # --- execution -------------------------------------------------------------------------------------------
     SKEPTIC_MAX_MISSING = 2          # 5-min bars missing from today's data before the check
     SKEPTIC_MAX_SPREAD = 0.0005      # CFD bid/ask spread above 0.05% of price (normal Eightcap NDX100 ~0.005%)
@@ -434,6 +581,10 @@ class Bot:
             self.virtual, self.virtual_avg = want, (price if want else None)
             self.state.dry_pos, self.state.dry_avg, self.state.dry_day = want, self.virtual_avg, self.clock().date().isoformat()
             return
+        try:
+            self.cancel_lock_orders()  # nor a LOCK stop
+        except TopstepXError as e:
+            log.warning("cancel lock stop: %s", e)
         try:
             self.cancel_tp()  # a resting limit must never outlive the position it protects
         except TopstepXError as e:  # never let it block a close; manage_tp cancels it on the next pass
@@ -528,6 +679,10 @@ class Bot:
         price = bars[last_t][3]
         if self.price_fn:
             price = self.price_fn()  # CFD accounts: P&L, take-profit and size use the account's own price
+        elif self.market is not None:
+            lp = self.market.live_price(now)
+            if lp and abs(lp / price - 1) < 0.03:   # sanity: never trust a live print 3% away from the bars
+                price = lp
         pos, avg = self.position()
         open_pnl = (price - avg) * pos * self.point_value if (pos and avg) else 0.0
         bal = self.balance()
@@ -557,7 +712,8 @@ class Bot:
                   "floor": self.state.floor, "allowed": allowed, "note": why, "kind": self.state.kind,
                   "target": need, "size_k": self.size_k, "fast": self.state.fast_day == self.state.day,
                   "banked": round(self.state.day_banked, 2),
-                  "lock_floor": round(self.state.lock_frac * self.state.day_banked, 2) if self.state.day_banked > 0 else None}
+                  "lock_floor": round(self.state.lock_frac * self.state.day_banked, 2) if self.state.day_banked > 0 else None,
+                  "trail_stop": self.state.trail_stop if self.trail_active() and self.state.trail_stop else None}
         news_block, news_why = self.news.blocked(now) if self.news else (False, "")
         if news_block and not must_flat:
             status["note"] = news_why
@@ -643,6 +799,14 @@ class Bot:
             self.manage_tp(now)
         except TopstepXError as e:
             log.warning("take-profit order: %s (will retry)", e)
+        try:
+            self.manage_lock(now, price)
+        except Exception as e:  # noqa: BLE001 - never let the lock stop trading
+            log.warning("lock: %s: %s (will retry)", type(e).__name__, e)
+        try:
+            self.manage_stop()
+        except Exception as e:  # the emergency stop is extra protection: a problem with it must never stop trading
+            log.warning("emergency stop: %s: %s (will retry)", type(e).__name__, e)
         status["checks"] = [self.state.check_log[k] for k in sorted(self.state.check_log)]
         self.save(status)
         self.last_status = status
@@ -721,8 +885,9 @@ class Fleet:
     def handle_command(self):
         """Owner's "Close trade now" button: close open trades on live accounts. Trading continues afterwards."""
         cmd = self.feed.command
-        if not isinstance(cmd, dict) or cmd.get("kind") != "close_now" or cmd.get("status") != "pending":
+        if not isinstance(cmd, dict) or cmd.get("kind") not in ("close_now", "lock_now") or cmd.get("status") != "pending":
             return None
+        lock = cmd.get("kind") == "lock_now"
         cid = cmd.get("id")
         if not cid or cid in self.handled:
             return None
@@ -737,6 +902,15 @@ class Fleet:
                 pos, avg = b.position()
                 if not pos:
                     results.append({"account": name, "closed": False, "note": "no open trade"})
+                    continue
+                if lock:
+                    stop = b.start_lock(self.clock())
+                    results.append({"account": name, "closed": False, "locked": stop, "position": pos, "avg": avg})
+                    if b.state.fast_day != b.state.day:
+                        b.state.fast_day = b.state.day
+                        b.event("day", "Fast mode on: checking every 5 minutes until the close (after LOCK). "
+                                       "Back to hourly tomorrow.")
+                    b.save()
                     continue
                 price = (b.last_status or {}).get("price") or avg
                 b.flatten(price, "owner: close now button")
@@ -761,8 +935,12 @@ class Fleet:
         except (OSError, ValueError) as e:
             log.warning("manual close log: %s", e)
         closed = [r["account"] for r in results if r["closed"]]
-        text = ("closed " + ", ".join(closed)) if closed else "nothing open to close"
-        log.info("CLOSE NOW button: %s", text)
+        if lock:
+            done = ["%s at %.2f" % (r["account"].split("-")[0], r["locked"]) for r in results if r.get("locked")]
+            text = ("locked " + ", ".join(done)) if done else "nothing open to lock"
+        else:
+            text = ("closed " + ", ".join(closed)) if closed else "nothing open to close"
+        log.info("%s button: %s", "LOCK" if lock else "CLOSE NOW", text)
         self.feed.pending_ack = {"id": cid, "result": text}
         return results
 

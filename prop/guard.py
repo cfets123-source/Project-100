@@ -98,6 +98,12 @@ class ChallengeState:
     # owner rule 2026-11-20 (tested: pass 47.2% / 46.0% vs 48.5% / 38.8% without): once the day has banked profit,
     # a later trade may give back at most half of it - the bot closes and stops for the day at that level.
     lock_frac: float = 0.5
+    # owner's LOCK button (2026-12-10): a stop at the broker that trails the live price by trail_gap; filled by the
+    # broker the instant price turns (no Mac / click lag). Cleared when the position closes.
+    trail_day: str = ""
+    trail_side: int = 0
+    trail_stop: float = 0.0
+    trail_gap: float = 0.0
     day_banked: float = 0.0   # best realized profit of the day so far (measured while flat)  # today's hourly decisions for the dashboard ("10:00" -> outcome)
 
     def cycle_trade_days(self):

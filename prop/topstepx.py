@@ -72,9 +72,9 @@ class TopstepX:
             raise TopstepXError("no active contract for " + symbol)
         return act[0]
 
-    def bars(self, contract_id, start_iso, end_iso, minutes=5, limit=20000, live=False):
+    def bars(self, contract_id, start_iso, end_iso, minutes=5, limit=20000, live=False, partial=False):
         body = {"contractId": contract_id, "live": live, "startTime": start_iso, "endTime": end_iso,
-                "unit": 2, "unitNumber": minutes, "limit": limit, "includePartialBar": False}
+                "unit": 2, "unitNumber": minutes, "limit": limit, "includePartialBar": bool(partial)}
         return self._post("/api/History/retrieveBars", body).get("bars") or []
 
     def positions(self, account_id):
@@ -102,6 +102,17 @@ class TopstepX:
         if tag:
             body["customTag"] = tag
         return self._post("/api/Order/place", body, retries=0)["orderId"]
+
+    def stop(self, account_id, contract_id, side, size, stop_price, tag=None):
+        body = {"accountId": account_id, "contractId": contract_id, "type": STOP, "side": side, "size": int(size),
+                "stopPrice": float(stop_price)}
+        if tag:
+            body["customTag"] = tag
+        return self._post("/api/Order/place", body, retries=0)["orderId"]
+
+    def modify_stop(self, account_id, order_id, stop_price):
+        return self._post("/api/Order/modify", {"accountId": account_id, "orderId": order_id,
+                                                "stopPrice": float(stop_price)}, retries=0)
 
     def cancel(self, account_id, order_id):
         return self._post("/api/Order/cancel", {"accountId": account_id, "orderId": order_id})
