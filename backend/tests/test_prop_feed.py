@@ -136,3 +136,15 @@ def test_closed_market_report_keeps_last_balances_and_bars():
 def test_terminal_shows_hourly_decisions():
     from app.prop_terminal_html import PROP_TERMINAL_HTML
     assert "Hourly decisions" in PROP_TERMINAL_HTML and "renderDecisions" in PROP_TERMINAL_HTML
+
+
+def test_lock_button_queues_a_lock_command_for_the_mac():
+    _reset()
+    with TestClient(app) as client:
+        token = client.post("/prop/pair").json()["token"]
+        cmd = client.post("/prop/command/lock").json()
+        assert cmd["kind"] == "lock_now" and cmd["status"] == "pending"
+        sent = client.post("/prop/feed", json={}, headers={"X-Prop-Token": token}).json()["command"]
+        assert sent["id"] == cmd["id"] and sent["kind"] == "lock_now"
+    from app.prop_terminal_html import PROP_TERMINAL_HTML
+    assert "/prop/command/lock" in PROP_TERMINAL_HTML and "lockNow" in PROP_TERMINAL_HTML
