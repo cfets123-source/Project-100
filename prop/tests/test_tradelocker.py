@@ -34,6 +34,7 @@ class FakeTL:
         self.pos = {}      # id -> [side, qty, avg]
         self.ord = {}      # id -> [side, qty, price]
         self.n, self.calls, self.placed = 100, [], []
+        self.sl = {}       # position id -> broker stop-loss price (position-linked)
 
     def _fill(self, side, qty, px, closing=False):
         if self.hedging and not closing:
@@ -71,6 +72,15 @@ class FakeTL:
     def _touch(self):
         self._track()
         px = self.price_fn()
+        for pid, stop in list(self.sl.items()):
+            if pid not in self.pos:
+                del self.sl[pid]
+                continue
+            s, q, a = self.pos[pid]
+            if (s == "buy" and px <= stop) or (s == "sell" and px >= stop):
+                self.bal += (stop - a) * q * (1 if s == "buy" else -1)
+                del self.pos[pid], self.sl[pid]
+                self.stopped = getattr(self, "stopped", 0) + 1
         for oid, (side, qty, lim) in list(self.ord.items()):
             if (side == "sell" and px >= lim) or (side == "buy" and px <= lim):
                 del self.ord[oid]
@@ -124,6 +134,11 @@ class FakeTL:
                 assert body["validity"] == "GTC" and body["price"]
                 self.ord[self.n] = [body["side"], float(body["qty"]), float(body["price"])]
             out = {"s": "ok", "d": {"orderId": str(self.n)}}
+        elif path.startswith("/trade/positions/") and m == "PATCH":
+            pid = int(path.rsplit("/", 1)[1])
+            assert pid in self.pos and set(body) == {"stopLoss"}
+            self.sl[pid] = float(body["stopLoss"])
+            out = {"s": "ok"}
         elif path.startswith("/trade/orders/") and m == "DELETE":
             self.ord.pop(int(path.rsplit("/", 1)[1]), None)
             out = {"s": "ok"}
@@ -473,3 +488,83 @@ def test_challenge_accounts_keep_their_size(tmp_path):
     ec = f.bots[1]
     ec.point_value, ec.min_lot, ec.cur_bal = 10.0, 0.01, 5000.0
     assert ec.state.kind == "combine" and ec.payout_ceiling(25000.0, 0.20) == 0.20
+
+
+def test_emergency_stop_is_attached_to_every_eightcap_position(tmp_path):
+    api, fake, f = make_fleet(tmp_path)
+    ec = f.bots[1]
+    seen = []
+    for d in sorted(api.days)[25:40]:
+        run_day(f, api, d)
+        seen.extend(fake.sl.values())
+        assert fake.pos == {}, "flat after %s" % d
+    patches = [c for c in fake.calls if c[0] == "PATCH"]
+    assert patches, "an emergency stop was sent while positions were open"
+    assert not fake.sl, "stops disappear with their positions (nothing left that could open a trade)"
+
+
+def test_emergency_stop_level_sits_beyond_the_daily_stop_and_inside_the_floor(tmp_path):
+    api, fake, f = make_fleet(tmp_path)
+    ec = f.bots[1]
+    ec.state.day_start_balance, ec.state.daily_stop = 5000.0, 150.0
+    # long 1 lot at 20000, flat day: loss allowed = 150 + 37.5 margin = 187.5 (floor room 5000-4600-25 = 375)
+    assert ec.emergency_stop_price(1.0, 20000.0, 5000.0) == 20000.0 - 187.5
+    assert ec.emergency_stop_price(-1.0, 20000.0, 5000.0) == 20000.0 + 187.5
+    # near the firm floor the stop tightens to stay $25 inside it (new day started at 4700)
+    ec.state.day_start_balance = 4700.0
+    assert ec.emergency_stop_price(1.0, 20000.0, 4700.0) == 20000.0 - 75.0
+    # at or below the floor gap: no stop (the bot's own rules already force flat)
+    assert ec.emergency_stop_price(1.0, 20000.0, 4620.0) is None
+
+
+def test_emergency_stop_closes_the_position_when_the_bot_is_offline(tmp_path):
+    api, fake, f = make_fleet(tmp_path)
+    ec = f.bots[1]
+    ec.state.day_start_balance, ec.state.daily_stop = fake.bal, 150.0
+    px = [20000.0]
+    fake.price_fn = lambda: px[0]
+    ec.cur_bal = fake.bal
+    fake._fill("buy", 1.0, 20000.0)
+    ec.manage_stop()
+    (pid, stop), = fake.sl.items()
+    assert stop == 20000.0 - 187.5
+    px[0] = 19700.0           # big drop while the Mac sleeps: the broker stop fills by itself
+    fake._touch()
+    assert fake.pos == {} and fake.stopped == 1
+    assert abs(fake.bal - (5000.0 - 187.5)) < 1e-6, "loss capped at the emergency level"
+
+
+def test_emergency_stop_is_not_resent_when_unchanged(tmp_path):
+    api, fake, f = make_fleet(tmp_path)
+    ec = f.bots[1]
+    ec.state.day_start_balance, ec.state.daily_stop = fake.bal, 150.0
+    fake.price_fn = lambda: 20000.0
+    ec.cur_bal = fake.bal
+    fake._fill("buy", 1.0, 20000.0)
+    ec.manage_stop(); ec.manage_stop(); ec.manage_stop()
+    assert len([c for c in fake.calls if c[0] == "PATCH"]) == 1
+
+
+def test_lock_button_moves_the_eightcap_stop_loss_to_the_trailing_level(tmp_path):
+    api, fake, f = make_fleet(tmp_path)
+    ec = f.bots[1]
+    ec.state.day_start_balance, ec.state.daily_stop, ec.state.day = fake.bal, 150.0, "2026-09-01"
+    px = [20000.0]
+    fake.price_fn = lambda: px[0]
+    ec.cur_bal = fake.bal
+    fake._fill("sell", 1.0, 20000.0)          # short 1 lot
+    ec.manage_stop()
+    (pid, emerg), = fake.sl.items()
+    assert emerg == 20000.0 + 187.5
+    px[0] = 19900.0
+    stop = ec.start_lock(api.now)
+    ec.manage_stop()
+    assert fake.sl[pid] == stop and stop < emerg and abs(stop - (19900.0 + round(19900 * ec.LOCK_GAP_FRAC, 2))) < 0.02
+    px[0] = 19800.0
+    ec.manage_lock(api.now); ec.manage_stop()
+    assert fake.sl[pid] < stop, "trails down with the price"
+    px[0] = fake.sl[pid] + 0.5                 # bounce: the broker's stop-loss closes it
+    fake._touch()
+    assert fake.pos == {}
+    ec.manage_lock(api.now)
+    assert not ec.trail_active()

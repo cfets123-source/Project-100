@@ -1,5 +1,6 @@
 """Multi-account trading and the consistency rule."""
 import datetime as dt
+import math
 import os
 import sys
 
@@ -156,7 +157,7 @@ def test_fleet_shares_market_data(tmp_path):
     api.now = dt.datetime.combine(sorted(api.days)[30], dt.time(10, 31), ET)
     api.bar_calls = 0
     f.step()
-    assert api.bar_calls <= 2   # history + today's bars once for all four accounts
+    assert api.bar_calls <= 3   # history + today's bars + the live price, once for all four accounts
 
 
 def test_fleet_report_lists_every_account(tmp_path):
@@ -540,3 +541,110 @@ def test_skeptic_veto_skips_the_entry_and_logs_why(tmp_path, monkeypatch):
     log = b.state.check_log
     assert any(v["action"] == "skip" and "skeptic" in v["reason"] for v in log.values()), log
     assert any("Skeptic blocked" in e["text"] for e in b.events)
+
+
+def test_open_pnl_uses_the_live_price_not_the_last_5min_close(tmp_path):
+    api = FakeMultiAPI(trading_days(45), [Acct(1, "50KTC-A", 50000.0)])
+    f = fleet(tmp_path, api)
+    api.now = dt.datetime.combine(sorted(api.days)[30], dt.time(10, 31), ET)
+    f.step()
+    b = f.bots[0]
+    bar_close = b.market.last_price()
+    b.market.api.bars = lambda cid, s, e, **k: ([{"t": "z", "c": bar_close + 20.0}] if k.get("partial") else api.__class__.bars(api, cid, s, e, **k))
+    b.market._live = (None, None)
+    assert b.market.live_price(api.now) == bar_close + 20.0
+    b.market.api.bars = lambda cid, s, e, **k: ([{"t": "z", "c": bar_close * 1.2}] if k.get("partial") else api.__class__.bars(api, cid, s, e, **k))
+    b.market._live = (None, None)
+    assert b.market.live_price(api.now) == bar_close * 1.2   # returned, but step() ignores a print >3% away
+
+
+class LockAPI(FakeMultiAPI):
+    """Adds resting STOP orders (TopstepX) that fill at the broker when the price crosses them."""
+
+    def __init__(self, *a):
+        super().__init__(*a)
+        self.stops, self.n, self.mods = {}, 500, 0
+
+    def open_orders(self, aid):
+        return [{"id": i, "contractId": "CON.F.US.MNQ.Z26", "type": worker.STOP, "side": s, "size": z, "stopPrice": p}
+                for i, (a, s, z, p) in self.stops.items() if a == aid]
+
+    def stop(self, aid, cid, side, size, price, tag=None):
+        self.n += 1
+        self.stops[self.n] = (aid, side, size, price)
+        return self.n
+
+    def modify_stop(self, aid, oid, price):
+        a, s, z, _ = self.stops[oid]
+        self.stops[oid] = (a, s, z, price)
+        self.mods += 1
+
+    def cancel(self, aid, oid):
+        self.stops.pop(oid, None)
+
+    def tick(self, px):   # the broker fills a crossed stop on its own (no bot involved)
+        for oid, (aid, side, size, stop) in list(self.stops.items()):
+            if (side == 0 and px >= stop) or (side == 1 and px <= stop):
+                a = self.accts[aid]
+                a.bal += (stop - a.avg) * a.pos * 2
+                a.pos, a.avg = 0, None
+                del self.stops[oid]
+
+
+def test_lock_button_puts_a_trailing_stop_at_the_broker(tmp_path):
+    api = LockAPI(trading_days(45), [Acct(1, "50KTC-A", 50000.0)])
+    f = fleet(tmp_path, api)
+    api.now = dt.datetime.combine(sorted(api.days)[30], dt.time(10, 31), ET)
+    f.step()
+    b = f.bots[0]
+    a = api.accts[1]
+    a.pos, a.avg = -1, 26346.0            # short 1 MNQ (like 12/10)
+    px = [26137.75]
+    b.live_px = lambda now: px[0]
+    f.feed.command = {"id": "L1", "kind": "lock_now", "status": "pending"}
+    res = f.handle_command()
+    gap = round(26137.75 * b.LOCK_GAP_FRAC, 2)
+    (oid, (aid, side, size, stop)), = api.stops.items()
+    assert side == 0 and size == 1 and stop == math.ceil((26137.75 + gap) / 0.25) * 0.25   # buy-stop just above price
+    assert res[0]["locked"] == stop and b.state.fast_day == b.state.day
+    assert "locked" in f.feed.pending_ack["result"]
+    # price keeps falling: the stop follows it down (never loosens)
+    px[0] = 26050.0
+    b.manage_lock(api.now)
+    assert api.stops[oid][3] < stop and api.mods == 1
+    px[0] = 26060.0
+    b.manage_lock(api.now)
+    assert api.mods == 1, "a bounce never moves the stop back up"
+    # sharp bounce through the stop: the BROKER fills it (no Mac needed)
+    api.tick(api.stops[oid][3] + 1)
+    assert a.pos == 0 and not api.stops
+    b.manage_lock(api.now)
+    assert not b.trail_active() and any("LOCK stop closed" in e["text"] for e in b.events)
+
+
+def test_lock_with_nothing_open_does_nothing(tmp_path):
+    api = LockAPI(trading_days(45), [Acct(1, "50KTC-A", 50000.0)])
+    f = fleet(tmp_path, api)
+    api.now = dt.datetime.combine(sorted(api.days)[30], dt.time(10, 31), ET)
+    f.step()
+    f.bots[0].live_px = lambda now: 26000.0
+    if api.accts[1].pos:
+        api.accts[1].pos, api.accts[1].avg = 0, None
+    f.feed.command = {"id": "L2", "kind": "lock_now", "status": "pending"}
+    f.handle_command()
+    assert not api.stops and f.feed.pending_ack["result"] == "nothing open to lock"
+
+
+def test_bot_exit_cancels_the_lock_stop(tmp_path):
+    api = LockAPI(trading_days(45), [Acct(1, "50KTC-A", 50000.0)])
+    f = fleet(tmp_path, api)
+    api.now = dt.datetime.combine(sorted(api.days)[30], dt.time(10, 31), ET)
+    f.step()
+    b = f.bots[0]
+    a = api.accts[1]
+    a.pos, a.avg = 1, 25000.0
+    b.live_px = lambda now: 25100.0
+    b.start_lock(api.now)
+    assert len(api.stops) == 1
+    b.flatten(25100.0, "test exit")
+    assert not api.stops, "no stop may outlive the position (it could open a new trade)"
