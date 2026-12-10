@@ -120,11 +120,13 @@ def ingest(db, payload: dict, now: dt.datetime | None = None) -> list[dict]:
     return [e for e in fresh if e.get("kind") in PUSH_KINDS]
 
 
-def request_close(db, now: dt.datetime | None = None) -> dict:
-    """Owner pressed "Close trade now": the Mac bot picks this up with its next report (about every 15 s), closes the
-    open trade on every live account and keeps trading. The server itself never places or closes prop orders."""
+def request_close(db, now: dt.datetime | None = None, kind: str = "close_now") -> dict:
+    """Owner pressed "Close trade now" (close_now) or "Lock" (lock_now: the bot puts a trailing stop at the broker).
+    The Mac bot picks it up within seconds and keeps trading. The server itself never places or closes prop orders."""
+    if kind not in ("close_now", "lock_now"):
+        raise ValueError("unknown command")
     now = now or dt.datetime.now(dt.timezone.utc)
-    cmd = {"id": secrets.token_hex(8), "kind": "close_now", "requested_at": now.isoformat(), "status": "pending",
+    cmd = {"id": secrets.token_hex(8), "kind": kind, "requested_at": now.isoformat(), "status": "pending",
            "result": None}
     _put(db, "prop_command", cmd)
     db.commit()
