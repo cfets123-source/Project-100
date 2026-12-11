@@ -740,6 +740,14 @@ e.waitUntil(clients.matchAll({type:'window',includeUncontrolled:true}).then(ws=>
 """
 
 
+@app.get("/favicon.ico", include_in_schema=False)
+def favicon():
+    """Browser tab icon (2026-12-11: tabs showed a blank gray globe). Same PresNa Capital mark as the app icon."""
+    from fastapi.responses import FileResponse
+    return FileResponse(Path(__file__).resolve().parent / "static" / "icon-192.png", media_type="image/png",
+                        headers={"Cache-Control": "public, max-age=86400"})
+
+
 @app.get("/manifest.webmanifest")
 def web_manifest():
     return JSONResponse(MANIFEST, media_type="application/manifest+json")
@@ -914,7 +922,7 @@ class DashboardLogin(BaseModel):
 
 
 LOGIN_HTML = """<!doctype html><html><head><meta name=viewport content='width=device-width,initial-scale=1'>
-<title>PresNa Capital</title><link rel="preconnect" href="https://fonts.googleapis.com"><link href="https://fonts.googleapis.com/css2?family=Cormorant+Garamond:wght@600&display=swap" rel="stylesheet"><link rel="manifest" href="/manifest.webmanifest"><meta name="theme-color" content="#0b0e11"><link rel="apple-touch-icon" href="/static/icon-192.png"><meta name="apple-mobile-web-app-capable" content="yes"><meta name="apple-mobile-web-app-title" content="PresNa Capital"><style>body{margin:0;background:#070d0b;color:#f4f0e6;font:16px system-ui;display:grid;place-items:center;height:100vh}.card{width:320px;padding:32px;background:#0d1713;border:1px solid #2a4939;border-radius:14px}input,button{box-sizing:border-box;width:100%;padding:12px;margin:8px 0;border-radius:8px;border:1px solid #496852;background:#09120e;color:#f4f0e6}button{background:#c9a45c;border:0;font-weight:700;cursor:pointer}.error{color:#ff8b8b;min-height:20px}</style></head><body><main class=card><img src="/static/presna-capital-mark.svg" alt="PresNa Capital" style="width:72px;height:72px"><h1 style="font:600 34px 'Cormorant Garamond',Georgia,serif;margin:12px 0 0">Pres<span style="color:#c9a45c">N</span>a</h1><div style="font:600 12px system-ui;letter-spacing:.3em;color:#c9a45c;margin-bottom:8px">CAPITAL</div><p>Sign in to the live trading console.</p><input id=u autocomplete=username placeholder=Username><input id=p type=password autocomplete=current-password placeholder=Password><div id=e class=error></div><button id=b>Sign in</button></main><script>document.querySelector('#b').onclick=async()=>{const r=await fetch('/login',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({username:u.value,password:p.value})});if(r.ok)location='/prop';else e.textContent='Incorrect username or password';};</script></body></html>"""
+<title>PresNa Capital</title><link rel="preconnect" href="https://fonts.googleapis.com"><link href="https://fonts.googleapis.com/css2?family=Cormorant+Garamond:wght@600&display=swap" rel="stylesheet"><link rel="manifest" href="/manifest.webmanifest"><meta name="theme-color" content="#0b0e11"><link rel="icon" type="image/png" sizes="192x192" href="/static/icon-192.png"><link rel="apple-touch-icon" href="/static/icon-192.png"><meta name="apple-mobile-web-app-capable" content="yes"><meta name="apple-mobile-web-app-title" content="PresNa Capital"><style>body{margin:0;background:#070d0b;color:#f4f0e6;font:16px system-ui;display:grid;place-items:center;height:100vh}.card{width:320px;padding:32px;background:#0d1713;border:1px solid #2a4939;border-radius:14px}input,button{box-sizing:border-box;width:100%;padding:12px;margin:8px 0;border-radius:8px;border:1px solid #496852;background:#09120e;color:#f4f0e6}button{background:#c9a45c;border:0;font-weight:700;cursor:pointer}.error{color:#ff8b8b;min-height:20px}</style></head><body><main class=card><img src="/static/presna-capital-mark.svg" alt="PresNa Capital" style="width:72px;height:72px"><h1 style="font:600 34px 'Cormorant Garamond',Georgia,serif;margin:12px 0 0">Pres<span style="color:#c9a45c">N</span>a</h1><div style="font:600 12px system-ui;letter-spacing:.3em;color:#c9a45c;margin-bottom:8px">CAPITAL</div><p>Sign in to the live trading console.</p><input id=u autocomplete=username placeholder=Username><input id=p type=password autocomplete=current-password placeholder=Password><div id=e class=error></div><button id=b>Sign in</button></main><script>document.querySelector('#b').onclick=async()=>{const r=await fetch('/login',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({username:u.value,password:p.value})});if(r.ok)location='/prop';else e.textContent='Incorrect username or password';};</script></body></html>"""
 
 
 @app.get("/login", response_class=HTMLResponse)
