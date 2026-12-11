@@ -71,3 +71,15 @@ def test_manifest_and_service_worker_are_public():
     assert m.status_code == 200 and m.json()["display"] == "standalone" and m.json()["start_url"] == "/dashboard"
     assert sw.status_code == 200 and "showNotification" in sw.text and sw.headers["service-worker-allowed"] == "/"
     assert 'rel="manifest"' in page and 'id="alerts"' in page
+
+
+def test_browser_tab_icon_is_served_and_linked():
+    from fastapi.testclient import TestClient
+    from app.main import app
+    from app.prop_terminal_html import PROP_TERMINAL_HTML
+    from app.dashboard_html import DASHBOARD_HTML
+    with TestClient(app) as client:
+        r = client.get("/favicon.ico")
+        assert r.status_code == 200 and r.headers["content-type"] == "image/png" and r.content[:4] == b"\x89PNG"
+    for page in (PROP_TERMINAL_HTML, DASHBOARD_HTML):
+        assert '<link rel="icon" type="image/png" sizes="192x192" href="/static/icon-192.png">' in page
