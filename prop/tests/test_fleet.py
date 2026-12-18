@@ -668,3 +668,16 @@ def test_wrongly_stopped_express_state_is_repaired_on_restart(tmp_path):
     api = FakeMultiAPI(trading_days(45), [Acct(9, "EXPRESS-V2-DLL-702120-79146789", 0.0)])
     b = fleet(tmp_path, api).bots[0]
     assert b.state.start_balance == 0.0 and not b.state.finished and b.state.floor == -2000.0
+
+
+def test_daily_results_file_for_health_checks(tmp_path):
+    import json
+    api = FakeMultiAPI(trading_days(45), [Acct(1, "50KTC-A", 50000.0)])
+    f = fleet(tmp_path, api)
+    for d in sorted(api.days)[30:33]:
+        run_day(f, api, d)
+    path = os.path.join(str(tmp_path), "daily.json")
+    worker.record_daily(path, f.bots)
+    data = json.load(open(path))
+    (acct, days), = data.items()
+    assert acct == "50KTC-A" and len(days) >= 1 and all("start" in v and "end" in v for v in days.values())
