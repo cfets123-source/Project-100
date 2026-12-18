@@ -235,6 +235,7 @@ class Bot:
         self.estimated = bool(self.account.get("estimated"))
         self.state = apply_rules(self._load(start_balance or float(self.account.get("start_balance") or self.size_k * 1000.0)),
                                  self.account.get("name"), self.account.get("kind"), self.account.get("rules"))
+        self._fix_zero_based_funded()
         self.history, self.history_day = [], None
         self.rejected_tags = {}  # order tag -> number of explicit broker rejections (see go_to)
         self.virtual = 0  # dry-run position (+n / -n contracts); restored after a restart on the same day
@@ -249,6 +250,20 @@ class Bot:
             self.state.daily_stop = AGGR_DAILY_STOP_PER_50K * self.size_k / 50
 
     # --- persistence -----------------------------------------------------------------------------------------
+    def _fix_zero_based_funded(self):
+        """Topstep Express Funded Accounts start at a $0 balance (2026-12-17: the bot assumed $50,000, put the loss limit
+        at $48,000 and stopped the new account as "too close to the loss limit"). A funded account whose real balance is
+        far below its nominal size starts at 0: loss limit trails from -$2,000 and locks at $0."""
+        st, bal = self.state, self.account.get("balance")
+        nominal = self.size_k * 1000.0
+        if st.kind != "funded" or bal is None or float(bal) >= 0.5 * nominal or st.start_balance < 0.5 * nominal:
+            return
+        st.start_balance = 0.0
+        st.eod_high = max(0.0, float(bal))
+        if st.finished and "loss limit" in (st.halted_reason or ""):
+            st.finished, st.halted_reason, st.halted_day = False, "", ""
+        log.info("funded account %s starts at $0: loss limit %.2f", self.account.get("name"), st.floor)
+
     def _load(self, start_balance):
         if os.path.exists(self.state_path):
             with open(self.state_path) as f:
