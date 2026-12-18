@@ -148,3 +148,9 @@ def test_lock_button_queues_a_lock_command_for_the_mac():
         assert sent["id"] == cmd["id"] and sent["kind"] == "lock_now"
     from app.prop_terminal_html import PROP_TERMINAL_HTML
     assert "/prop/command/lock" in PROP_TERMINAL_HTML and "lockNow" in PROP_TERMINAL_HTML
+
+
+def test_prop_terminal_shows_every_account_side_by_side():
+    from app.prop_terminal_html import PROP_TERMINAL_HTML as H
+    assert 'id="ov"' in H and "function renderOverview" in H and "renderOverview(A,a)" in H
+    assert "v!=null?v:" in H   # a funded account's $0 start is not replaced by $50,000
