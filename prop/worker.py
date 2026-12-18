@@ -986,7 +986,8 @@ class Fleet:
                     os.makedirs(MIRROR, exist_ok=True)
                     with open(os.path.join(MIRROR, "status.json"), "w") as f:
                         json.dump(summary, f, indent=1)
-                except OSError:
+                    record_daily(os.path.join(MIRROR, "daily.json"), self.bots)
+                except (OSError, ValueError):
                     pass
         self.feed.send_fleet(self)
         self.act_on_command()   # a button press that arrived with this report is handled now, not on the next step
@@ -1008,6 +1009,25 @@ class Fleet:
             return False
         self.feed.send_fleet(self)
         return self.act_on_command()
+
+
+def record_daily(path, bots):
+    """Day-by-day results per account for the weekly health check and the monthly self-test (2026-12-18):
+    {account: {date: {"start": day start balance, "end": latest balance, "kind": ...}}}. Rewritten every step."""
+    data = {}
+    if os.path.exists(path):
+        with open(path) as f:
+            data = json.load(f)
+    for b in bots:
+        st, last = b.state, b.last_status or {}
+        if not st.day or last.get("balance") is None:
+            continue
+        data.setdefault(b.account.get("name"), {})[st.day] = {
+            "start": st.day_start_balance, "end": last.get("balance"), "kind": st.kind, "firm": b.firm,
+            "trades": 1 if st.day in (st.trade_days or []) else 0}
+    with open(path + ".tmp", "w") as f:
+        json.dump(data, f, indent=1)
+    os.replace(path + ".tmp", path)
 
 
 def run_check(api):
