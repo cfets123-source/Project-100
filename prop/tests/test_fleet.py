@@ -648,3 +648,23 @@ def test_bot_exit_cancels_the_lock_stop(tmp_path):
     assert len(api.stops) == 1
     b.flatten(25100.0, "test exit")
     assert not api.stops, "no stop may outlive the position (it could open a new trade)"
+
+
+def test_topstep_express_funded_account_starts_at_zero(tmp_path):
+    api = FakeMultiAPI(trading_days(45), [Acct(9, "EXPRESS-V2-DLL-702120-79146789", 0.0)])
+    f = fleet(tmp_path, api)
+    b = f.bots[0]
+    assert b.state.kind == "funded" and b.state.start_balance == 0.0 and b.state.floor == -2000.0
+    api.now = dt.datetime.combine(sorted(api.days)[30], dt.time(10, 31), ET)
+    f.step()
+    assert not b.state.finished and b.last_status.get("allowed") is True
+
+
+def test_wrongly_stopped_express_state_is_repaired_on_restart(tmp_path):
+    import json
+    with open(os.path.join(str(tmp_path), "state-9.json"), "w") as fh:
+        json.dump({"start_balance": 50000.0, "eod_high": 50000.0, "kind": "funded", "finished": True,
+                   "halted_reason": "too close to the trailing loss limit"}, fh)
+    api = FakeMultiAPI(trading_days(45), [Acct(9, "EXPRESS-V2-DLL-702120-79146789", 0.0)])
+    b = fleet(tmp_path, api).bots[0]
+    assert b.state.start_balance == 0.0 and not b.state.finished and b.state.floor == -2000.0
