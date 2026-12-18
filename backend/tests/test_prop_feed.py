@@ -154,3 +154,19 @@ def test_prop_terminal_shows_every_account_side_by_side():
     from app.prop_terminal_html import PROP_TERMINAL_HTML as H
     assert 'id="ov"' in H and "function renderOverview" in H and "renderOverview(A,a)" in H
     assert "v!=null?v:" in H   # a funded account's $0 start is not replaced by $50,000
+
+
+def test_prop_terminal_has_interactive_chart_and_live_trade_panel():
+    from app.prop_terminal_html import PROP_TERMINAL_HTML as H
+    from pathlib import Path
+    assert '/static/klinecharts-9.8.12.min.js' in H and 'klinecharts.init' in H
+    assert (Path(__file__).resolve().parents[1] / "app" / "static" / "klinecharts-9.8.12.min.js").exists()
+    assert 'id="ltPanel"' in H and "function renderLive" in H and "What ends this trade" in H
+    assert 'data-draw="segment"' in H and 'data-draw="fibonacciLine"' in H and "termDraw" in H
+    assert "Neural shell" not in H and 'src="/static/icon-192.png"' in H
+
+
+def test_previous_terminal_still_reachable():
+    with TestClient(app) as client:
+        r = client.get("/prop/old", follow_redirects=False)
+        assert r.status_code in (200, 303)
