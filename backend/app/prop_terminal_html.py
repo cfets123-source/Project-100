@@ -34,6 +34,13 @@ button{font:inherit;color:inherit;cursor:pointer;border:0;background:none}a{colo
 .spark{height:26px;width:220px;display:block;margin-left:auto;margin-top:6px}
 /* grid */
 .grid{display:grid;grid-template-columns:300px 1fr 360px;gap:12px}
+.ov{display:grid;grid-template-columns:repeat(auto-fit,minmax(250px,1fr));gap:12px;margin-bottom:12px}
+.ovc{cursor:pointer;transition:border-color .2s}.ovc.sel{border-color:var(--gold)}
+.ovc .h{display:flex;justify-content:space-between;align-items:center;gap:6px;font:700 11px var(--mono)}
+.ovc .kind{font:800 10px var(--mono);padding:3px 6px;border-radius:5px;border:1px solid var(--line)}
+.ovc .kind.fund{background:#0ecb8122;color:#0ecb81;border-color:#0ecb8155}.ovc .kind.comb{background:#4c9aff1f;color:#4c9aff;border-color:#4c9aff55}
+.ovc .v{font:700 22px var(--mono);margin-top:8px}.ovc .row{display:flex;justify-content:space-between;gap:8px;font:12px var(--mono);margin-top:5px}
+.ovc .why{font:11px var(--mono);color:var(--sub);margin-top:7px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .col{display:flex;flex-direction:column;gap:12px;min-width:0}
 /* agents */
 .agent{border-radius:12px;padding:11px 12px;border:1px solid;position:relative}
@@ -111,6 +118,8 @@ select{background:#0d1014;color:var(--ink);border:1px solid var(--line);border-r
     <div class="d" id="tToday">—</div><canvas class="spark" id="spark"></canvas><div class="l" style="margin-top:2px">MNQ price today</div></div>
 </div>
 
+<div class="ov" id="ov"></div>
+
 <div class="grid">
  <div class="col">
   <div class="agent a-scout" id="agScout"><div class="t">◎ SCOUT<span class="chip" id="cScout">—</span></div>
@@ -180,9 +189,10 @@ const hm=m=>{let h=Math.floor(m/60),mm=Math.round(m%60);return (h>12?h-12:h)+':'
 const accts=()=>((S&&S.latest&&S.latest.accounts)||[]).filter(a=>a&&a.status);
 function cur(){const A=accts();if(!A.length)return null;return A.find(a=>a.account===sel)||A[0]}
 function eqOf(a){const s=a.status||{},b=num(s.balance),u=num(s.position)?num(s.open_pnl)||0:0;return b==null?null:b+u}
-function startOf(a){const s=(a.status||{}).state||{};return num(s.start_balance)||((num(a.status.size_k)||50)*1000)}
+function startOf(a){const s=(a.status||{}).state||{},v=num(s.start_balance);return v!=null?v:((num(a.status.size_k)||50)*1000)}  // funded accounts start at $0 (12/17)
 function dayStartOf(a){return num(((a.status||{}).state||{}).day_start_balance)}
-function short(a){return (a.firm||'Topstep')+(num(a.status.size_k)?' '+num(a.status.size_k)+'K':'')}
+function kindOf(a){const st=(a&&a.status)||{};return st.kind||(st.state||{}).kind||''}
+function short(a){const k=kindOf(a);return (a.firm||'Topstep')+(num(a.status.size_k)?' '+num(a.status.size_k)+'K':'')+(k==='funded'?' Funded':k==='combine'?' Combine':'')+(a.account?' ·'+String(a.account).slice(-4):'')}
 function evs(){return (S&&S.events)||[]}
 /* one line per decision: retries of the same check (rejected orders) are merged, e.g. 11/05 */
 function ekey(e){const m=/\((NOISE check \d\d:\d\d)\)/.exec(e.text||'');return m&&e.time?[e.account,e.kind,et(new Date(e.time)).date,m[1]].join('|'):e.id}
@@ -208,7 +218,7 @@ function render(){if(!S)return;const A=accts(),a=cur(),t=et(),open=marketOpen(t)
   $('#tEq').textContent=okE&&T.length?usd(eq):'—';$('#tToday').innerHTML='<span class="'+cls(today)+'">'+sgn(today)+' today</span> <span class="dim">·</span> <span class="'+cls(total)+'">'+sgn(total)+' total</span>';
   const bn=$('#banner');if(!S.paired){bn.className='banner show';bn.innerHTML='<b>Not paired.</b> Open the <a href="/prop/classic">classic view</a> and tap ⚙ to pair your Mac.'}
   else if(!online){bn.className='banner show';bn.innerHTML='<b>Bot offline.</b> It runs from your Mac Mon–Fri 7:45 AM–4:05 PM ET. Next start <b>'+esc(nextStartTxt(t))+'</b>.'}else bn.className='banner';
-  renderAgents(A,a,t,open,online);renderDecisions(a);renderAccounts(A,a);renderRing(a);renderStats(a);renderLog();renderCmd(A);drawSpark();
+  renderOverview(A,a);renderAgents(A,a,t,open,online);renderDecisions(a);renderAccounts(A,a);renderRing(a);renderStats(a);renderLog();renderCmd(A);drawSpark();
 }
 function renderAgents(A,a,t,open,online){const tb=todayBars(),last=tb.length?tb[tb.length-1]:null,first=tb.length?tb[0]:null;
   const st=(a&&a.status)||{},cs=st.state||{};
@@ -246,6 +256,24 @@ function renderAgents(A,a,t,open,online){const tb=todayBars(),last=tb.length?tb[
     '<span>daily stop <b class="down">'+f2(xl.stop)+'</b> (day −'+usd(xl.dstop,0)+')</span>';
   $('#lgPos').innerHTML=p?'<span class="'+(p>0?'up':'down')+'">'+(p>0?'LONG ':'SHORT ')+Math.abs(p)+' @ '+num(st.avg).toFixed(2)+'</span>':'';
 }
+const PAYOUT_READY=3500;  // funded: suggested balance before the first payout request (keeps a cushion after the loss limit moves to $0)
+function renderOverview(A,a){const box=$('#ov');if(!A.length){box.innerHTML='';return}
+  box.innerHTML=A.map(x=>{const st=x.status||{},cs=st.state||{},k=kindOf(x),e=eqOf(x),start=startOf(x),ds=dayStartOf(x),prog=e!=null?e-start:null,
+   td=e!=null&&ds!=null?e-ds:null,p=num(st.position)||0,op=p?num(st.open_pnl):null,floor=num(st.floor),room=e!=null&&floor!=null?e-floor:null,
+   tgt=num(st.target)??num(cs.target),funded=k==='funded',goal=funded?PAYOUT_READY:tgt,pct=goal&&prog!=null?Math.max(0,Math.min(100,prog/goal*100)):0,
+   rows=st.checks||[],lc=rows.length?rows[rows.length-1]:null,
+   stat=cs.passed?'<span class="up">PASSED</span>':cs.finished?'<span class="down">STOPPED</span>':st.allowed===false?'<span style="color:#ff7a1a">paused</span>':'';
+   return '<div class="panel ovc'+(a&&x.account===a.account?' sel':'')+'" data-a="'+esc(x.account)+'">'+
+    '<div class="h"><span><span class="firm">'+esc((x.firm||'Topstep').toUpperCase())+'</span> <span class="dim">'+(num(st.size_k)?num(st.size_k)+'K':'')+' ·'+esc(String(x.account).slice(-4))+'</span></span>'+
+    '<span>'+stat+' <span class="kind '+(funded?'fund':'comb')+'">'+(funded?'FUNDED':k==='combine'?'COMBINE':esc(k.toUpperCase()||'—'))+'</span></span></div>'+
+    '<div class="v '+cls(prog)+'">'+(funded?usd(e):sgn(prog))+'</div>'+
+    '<div class="row"><span class="dim">today</span><span class="'+cls(td)+'">'+sgn(td)+'</span></div>'+
+    '<div class="row"><span class="dim">position</span><span>'+(p>0?'<span class="up">LONG '+p+'</span>':p<0?'<span class="down">SHORT '+Math.abs(p)+'</span>':'<span class="dim">flat</span>')+(p?' <span class="'+cls(op)+'">'+sgn(op)+'</span>':'')+'</span></div>'+
+    '<div class="row"><span class="dim">'+(funded?'toward payout-ready (~'+usd(PAYOUT_READY,0)+')':'toward target '+usd(tgt,0))+'</span><span>'+(goal&&prog!=null?(funded?usd(Math.max(0,goal-prog),0)+' to go':usd(Math.max(0,goal-prog),0)+' to go'):'—')+'</span></div>'+
+    '<div class="bar"><i style="width:'+pct.toFixed(1)+'%;background:'+(funded?'var(--up,#0ecb81)':'var(--cy)')+'"></i></div>'+
+    '<div class="row"><span class="dim">room to loss limit</span><span class="'+(room!=null&&room<600?'down':'')+'">'+usd(room,0)+'</span></div>'+
+    '<div class="why">'+(lc?esc((lc.at||'')+' · '+(lc.action||'')+' — '+(lc.reason||'')):'no decision yet today')+'</div></div>'}).join('');
+  box.querySelectorAll('.ovc[data-a]').forEach(c=>c.onclick=()=>{sel=c.dataset.a;try{localStorage.setItem('termAcct',sel)}catch(e){}render();drawChart()})}
 function renderAccounts(A,a){$('#accR').textContent=A.length+' accounts';
   $('#accBody').innerHTML=A.map(x=>{const e=eqOf(x),ds=dayStartOf(x),td=e!=null&&ds!=null?e-ds:null,tot=e!=null?e-startOf(x):null,p=num(x.status.position)||0;
    return '<tr data-a="'+esc(x.account)+'"'+(a&&x.account===a.account?' class="sel"':'')+'><td><span class="firm">'+esc((x.firm||'Topstep').toUpperCase())+'</span> <span class="dim">'+(num(x.status.size_k)?num(x.status.size_k)+'K':'')+'</span></td><td>'+(p>0?'<span class="up">LONG '+p+'</span>':p<0?'<span class="down">SHORT '+Math.abs(p)+'</span>':'<span class="dim">flat</span>')+'</td><td class="'+cls(td)+'">'+sgn(td)+'</td><td class="'+cls(tot)+'">'+sgn(tot)+'</td></tr>'}).join('')||'<tr><td colspan="4" class="dim">no accounts reported yet</td></tr>';
