@@ -185,3 +185,22 @@ def test_feed_keeps_day_by_day_results_for_the_income_goal():
     db.close()
     from app.prop_terminal_html import PROP_TERMINAL_HTML as H
     assert 'id="goalP"' in H and "GOAL_DAY=696" in H and "renderGoal(A)" in H
+
+
+def test_prop_scorecard_ledger_seed_add_delete():
+    _reset()
+    db = SessionLocal()
+    db.query(models.AppState).filter(models.AppState.key == "prop_ledger").delete()
+    db.commit()
+    db.close()
+    with TestClient(app) as client:
+        led = client.get("/prop/state").json()["ledger"]
+        assert sum(e["amount"] for e in led if e["kind"] == "fee") == 296.0   # known purchases seeded once
+        e = client.post("/prop/ledger", json={"kind": "payout", "amount": 1200, "date": "2027-01-20", "note": "XFA #1"}).json()
+        assert e["kind"] == "payout" and e["amount"] == 1200.0
+        assert client.post("/prop/ledger", json={"kind": "payout", "amount": -5}).status_code == 400
+        assert client.post("/prop/ledger", json={"kind": "gift", "amount": 5}).status_code == 400
+        assert client.delete("/prop/ledger/" + e["id"]).json() == {"ok": True}
+        assert client.delete("/prop/ledger/" + e["id"]).status_code == 404
+    from app.prop_terminal_html import PROP_TERMINAL_HTML as H
+    assert 'id="scoreP"' in H and "PLAN_BUILD" in H and "/prop/ledger" in H
