@@ -858,7 +858,7 @@ def prop_command_lock(db: Session = Depends(get_db)):
 @app.get("/prop/state", dependencies=[Depends(require_dashboard_access)])
 def prop_state(db: Session = Depends(get_db)):
     from app.services import prop_feed, prop_ledger
-    return dict(prop_feed.state(db), ledger=prop_ledger.entries(db))
+    return dict(prop_feed.state(db), **prop_ledger.summary(db))
 
 
 @app.post("/prop/ledger", dependencies=[Depends(require_dashboard_access)])
@@ -870,6 +870,17 @@ async def prop_ledger_add(request: Request, db: Session = Depends(get_db)):
         return prop_ledger.add(db, data if isinstance(data, dict) else {})
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
+
+
+@app.post("/prop/ledger/approve", dependencies=[Depends(require_dashboard_access)])
+async def prop_ledger_approve(request: Request, db: Session = Depends(get_db)):
+    """Owner approves Claude's split of new payouts (records the plan; the owner moves the money)."""
+    from app.services import prop_ledger
+    try:
+        data = await request.json()
+        return prop_ledger.approve(db, str((data or {}).get("sig") or ""))
+    except ValueError as exc:
+        raise HTTPException(status_code=409, detail=str(exc))
 
 
 @app.delete("/prop/ledger/{entry_id}", dependencies=[Depends(require_dashboard_access)])

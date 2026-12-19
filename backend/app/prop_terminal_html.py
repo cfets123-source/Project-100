@@ -173,7 +173,7 @@ details.panel summary::-webkit-details-marker{display:none}details.panel summary
     <div>
      <div class="tot"><div><div class="v down" id="scFees">—</div><div class="l">fees paid</div></div><div><div class="v up" id="scPay">—</div><div class="l">payouts received</div></div><div><div class="v" id="scNet">—</div><div class="l">net so far</div></div></div>
      <div class="verdict" id="scVerdict"></div>
-     <form class="led-form" id="ledForm"><select name="kind"><option value="payout">Payout</option><option value="fee">Fee</option></select><input name="amount" type="number" step="0.01" min="0.01" placeholder="$ amount" required><input name="date" type="date"><input name="note" placeholder="note (e.g. XFA payout #1)"><button type="submit">Add</button></form>
+     <details style="margin-top:10px"><summary class="hint" style="cursor:pointer">Add an entry by hand (only for things the bot cannot see, e.g. Eightcap)</summary><form class="led-form" id="ledForm"><select name="kind"><option value="payout">Payout</option><option value="fee">Fee</option></select><input name="amount" type="number" step="0.01" min="0.01" placeholder="$ amount" required><input name="date" type="date"><input name="note" placeholder="note (e.g. XFA payout #1)"><button type="submit">Add</button></form></details>
      <div class="cmd" id="ledMsg"></div>
      <div class="ledlist" id="ledList"></div>
     </div>
@@ -293,23 +293,29 @@ function renderGoal(A){const F=A.filter(x=>kindOf(x)==='funded'),Cb=A.filter(x=>
   let earned=0;for(const x of F){const e=eqOf(x);if(e!=null)earned+=Math.max(0,e-startOf(x))}
   $('#gMil').textContent=usd(earned,0);$('#gMilL').textContent='earned in funded accounts toward $1,000,000 ('+(earned/GOAL_BIG*100).toFixed(3)+'%)';
   $('#gNote').textContent='Estimate from funded-account results (Combine profit is not withdrawable). Payouts need 5 winning days of $150+, are capped at 50% of the balance, and Topstep keeps 10%. Recorded days: '+ser.length+'.'}
-/* ---------- prop scorecard & payout plan (owner-entered numbers; nothing is moved by the app) ---------- */
-// Diversified plan for every payout (owner's 30/70 rule, 12/19): 30% bills; the 70% is split so the $1M goal never rides on one strategy.
-const PLAN_BUILD=[['Bills (your income)',0.30,'paid to you'],['Prop growth',0.30,'next Combines, activations, resets, 150K upgrades'],['Long-term investing',0.25,'broad, long-term holdings in a brokerage or retirement account (your choice)'],['Safety reserve',0.15,'covers fees and losing months so fees never come out of bills']];
-const PLAN_FULL=[['Bills (your income)',0.30,'paid to you'],['Own trading account',0.30,'your own futures account: no firm caps, compounds toward $1M'],['Long-term investing',0.30,'broad, long-term holdings in a brokerage or retirement account (your choice)'],['Safety reserve',0.10,'covers fees and losing months']];
+/* ---------- prop scorecard & payout plan (filled automatically from the bot's reports; the app never moves money) ---------- */
 function renderScore(A){const L=(S&&S.ledger)||[],fees=L.filter(e=>e.kind==='fee').reduce((s,e)=>s+num(e.amount),0),pays=L.filter(e=>e.kind==='payout').reduce((s,e)=>s+num(e.amount),0),net=pays-fees;
   $('#scFees').textContent=usd(fees,0);$('#scPay').textContent=usd(pays,0);$('#scNet').innerHTML='<span class="'+cls(net)+'">'+sgn(net,0)+'</span>';
-  const first=L.length?L.map(e=>e.date).sort()[0]:null,months=first?Math.max(0,(Date.now()-new Date(first+'T12:00:00').getTime())/(30.44*864e5)):0;
-  $('#scR').textContent=L.length+' entries'+(first?' · since '+first:'');
+  const first=L.length?L.map(e=>e.date).sort()[0]:null,months=first?Math.max(0,(Date.now()-new Date(first+'T12:00:00').getTime())/(30.44*864e5)):0,nAuto=L.filter(e=>e.source==='auto').length;
+  $('#scR').textContent=nAuto+' automatic · '+(L.length-nAuto)+' manual'+(first?' · since '+first:'');
   $('#scVerdict').innerHTML=net>=0?'<b class="up">The prop route is paying for itself.</b> Keep stacking accounts.':
     '<b>Still in the investment phase</b> — fees are ahead of payouts. Rule we agreed: if the net is still negative after 3–4 months with all 5 funded slots running, stop buying Combines and send that money to your own account and long-term investing.'+(months?' <span class="dim">('+months.toFixed(1)+' months so far)</span>':'');
-  const funded=A.filter(x=>kindOf(x)==='funded').length,full=funded>=MAX_FUNDED,P=full?PLAN_FULL:PLAN_BUILD,base=pays||1000;
-  $('#planT').textContent='Where payouts go · '+(full?'all 5 funded slots full':'building to 5 funded ('+funded+'/5)');
-  $('#planRows').innerHTML=P.map(r=>'<div class="row"><span>'+esc(r[0])+'<small>'+esc(r[2])+'</small></span><span class="pc">'+Math.round(r[1]*100)+'%</span><span class="am">'+usd(base*r[1],0)+'</span></div>').join('');
-  $('#planNote').textContent=(pays?'Split of the '+usd(pays,0)+' received so far.':'Example: how a $1,000 payout would be split.')+' Once all 5 funded slots are full, Prop growth turns into your own trading account. Plan, not financial advice — you move the money.'}
+  const R=S&&S.recommendation,T=(S&&S.bucket_totals)||{},funded=A.filter(x=>kindOf(x)==='funded').length;
+  if(R){$('#planT').textContent='Recommended split of '+usd(R.total,2)+' in new payouts';
+    $('#planRows').innerHTML=R.buckets.map(b=>'<div class="row"><span>'+esc(b.name)+'<small>'+esc(b.why)+'</small></span><span class="pc">'+Math.round(b.pct*100)+'%</span><span class="am">'+usd(b.amount,2)+'</span></div>').join('')+
+      '<div class="btns" style="grid-template-columns:1fr"><button class="btn lock" id="apprBtn" data-sig="'+esc(R.sig)+'">APPROVE THIS SPLIT</button></div>';
+    $('#planNote').textContent=R.why+' Approving records the plan and gives you the transfer list; you move the money.';
+    $('#apprBtn').onclick=approvePlan}
+  else{const names=Object.keys(T);$('#planT').textContent='Payout plan · '+(funded>=MAX_FUNDED?'all 5 funded slots full':'building to 5 funded ('+funded+'/5)');
+    $('#planRows').innerHTML=names.length?names.map(n=>'<div class="row"><span>'+esc(n)+'<small>approved so far</small></span><span class="pc"></span><span class="am">'+usd(T[n],2)+'</span></div>').join(''):
+      '<div class="dim" style="font-size:13px;padding:6px 0">No payouts yet. When a payout comes out of a funded account, it shows up here automatically with my recommended split: 30% to you, the 70% spread across prop growth (or your own account once 5 are funded), long-term investing and a safety reserve. One click approves it.</div>';
+    $('#planNote').textContent='Plan, not financial advice — you move the money.'}}
+async function approvePlan(ev){const sig=ev.target.dataset.sig;if(!confirm('Approve this split?\nIt records the plan and shows the transfers to make. Nothing moves automatically.'))return;
+  try{const r=await fetch('/prop/ledger/approve',{method:'POST',credentials:'same-origin',headers:{'Content-Type':'application/json'},body:JSON.stringify({sig})});if(!r.ok)throw 0;const a=await r.json();
+    $('#ledMsg').innerHTML='<b class="up">Approved.</b> Transfers to make: '+a.buckets.filter(b=>b.amount>0).map(b=>esc(b.name)+' '+usd(b.amount,2)).join(' · ')}catch(e){$('#ledMsg').textContent='The numbers changed — refresh and review again.'}load()}
 let ledList='';function renderLedger(){const L=(S&&S.ledger)||[],key=L.map(e=>e.id).join();if(key===ledList)return;ledList=key;
-  $('#ledList').innerHTML=L.map(e=>'<div class="e"><span class="dim">'+esc(e.date)+'</span><span class="n">'+esc(e.note||(e.kind==='fee'?'fee':'payout'))+'</span><span class="'+(e.kind==='fee'?'down':'up')+'">'+(e.kind==='fee'?'−':'+')+usd(e.amount,2)+'</span><button class="x" data-id="'+esc(e.id)+'" title="Delete">×</button></div>').join('')||'<div class="dim">nothing recorded yet</div>';
-  $$('#ledList .x').forEach(b=>b.onclick=async()=>{if(!confirm('Delete this entry?'))return;try{const r=await fetch('/prop/ledger/'+encodeURIComponent(b.dataset.id),{method:'DELETE',credentials:'same-origin'});if(!r.ok)throw 0}catch(e){$('#ledMsg').textContent='Could not delete — try again.'}ledList='';load()})}
+  $('#ledList').innerHTML=L.map(e=>'<div class="e"><span class="dim">'+esc(e.date)+'</span><span class="n">'+(e.source==='auto'?'<span class="gold">●</span> ':'')+esc(e.note||(e.kind==='fee'?'fee':'payout'))+'</span><span class="'+(e.kind==='fee'?'down':'up')+'">'+(e.kind==='fee'?'−':'+')+usd(e.amount,2)+'</span><button class="x" data-id="'+esc(e.id)+'" title="Delete">×</button></div>').join('')||'<div class="dim">nothing recorded yet</div>';
+  $$('#ledList .x').forEach(b=>b.onclick=async()=>{if(!confirm(b.dataset.id.startsWith('auto-')?'Hide this automatic entry (only if it is wrong)?':'Delete this entry?'))return;try{const r=await fetch('/prop/ledger/'+encodeURIComponent(b.dataset.id),{method:'DELETE',credentials:'same-origin'});if(!r.ok)throw 0}catch(e){$('#ledMsg').textContent='Could not delete — try again.'}ledList='';load()})}
 $('#ledForm').date.value=et().date;
 $('#ledForm').onsubmit=async ev=>{ev.preventDefault();const f=ev.target,body={kind:f.kind.value,amount:+f.amount.value,date:f.date.value,note:f.note.value};
   try{const r=await fetch('/prop/ledger',{method:'POST',credentials:'same-origin',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});if(!r.ok)throw 0;f.amount.value='';f.note.value='';$('#ledMsg').textContent='Saved.'}catch(e){$('#ledMsg').textContent='Could not save — check the amount and date.'}ledList='';load()};
