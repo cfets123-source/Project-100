@@ -42,6 +42,13 @@ select{background:var(--p2);color:var(--ink);border:1px solid var(--line2);borde
 .ovc .v{font:700 24px var(--mono);margin:10px 0 6px}.kvr{display:flex;justify-content:space-between;gap:8px;font:12px var(--mono);margin-top:5px}.kvr>span:first-child{color:var(--sub);font-family:var(--sans)}
 .bar{height:5px;border-radius:3px;background:#ffffff10;margin-top:8px;overflow:hidden}.bar i{display:block;height:100%;border-radius:3px;transition:width .6s}
 .ovc .why{font:12px var(--sans);color:var(--dim);margin-top:8px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+/* income vs goal */
+.goal{display:grid;grid-template-columns:minmax(240px,1.2fr) repeat(4,minmax(0,1fr));gap:16px;align-items:center;margin-bottom:12px}
+.goal .main .v{font:700 30px/1 var(--mono);color:#fff}.goal .main .v small{font:13px var(--mono);color:var(--sub);margin-left:6px}
+.goal .main .l{font:12px var(--sans);color:var(--sub);margin-top:6px}.goal .bar{height:7px}
+.gk .n{font:700 17px var(--mono)}.gk .l{font:12px var(--sans);color:var(--sub);margin-top:3px}
+.goal .note{grid-column:1/-1;font:12px var(--sans);color:var(--dim);margin-top:-4px}
+@media (max-width:1100px){.goal{grid-template-columns:1fr 1fr}.goal .main{grid-column:1/-1}}
 /* bot strip */
 .strip{display:grid;grid-template-columns:repeat(4,1fr);gap:12px;margin-bottom:12px}
 .sc{padding:11px 14px}.sc .t{display:flex;align-items:center;gap:8px;font:600 11px var(--sans);letter-spacing:.12em;text-transform:uppercase;color:var(--sub)}
@@ -108,6 +115,16 @@ details.panel summary::-webkit-details-marker{display:none}details.panel summary
 <div class="banner" id="banner"></div>
 
 <div class="ov" id="ov"></div>
+
+<div class="panel goal" id="goalP">
+  <div class="main"><div class="ph" style="margin-bottom:8px"><h3>Income vs goal</h3></div>
+    <div class="v" id="gMine">—<small>/ day</small></div><div class="l" id="gMineL">your 30% · goal $696 a day</div><div class="bar"><i id="gBar" style="background:var(--gold);width:0"></i></div></div>
+  <div class="gk"><div class="n" id="gAvg">—</div><div class="l" id="gAvgL">funded accounts · avg per trading day</div></div>
+  <div class="gk"><div class="n" id="gNeed">—</div><div class="l">needed per day for $696 (30% share, after Topstep's 10%)</div></div>
+  <div class="gk"><div class="n" id="gAcc">—</div><div class="l" id="gAccL">funded accounts (max 5) · combines</div></div>
+  <div class="gk"><div class="n" id="gMil">—</div><div class="l" id="gMilL">earned toward $1,000,000</div></div>
+  <div class="note" id="gNote"></div>
+</div>
 
 <div class="strip">
   <div class="panel sc"><div class="t">Market<span class="pill" id="cScout">—</span></div><div class="k" id="kScout">—</div></div>
@@ -219,7 +236,7 @@ function render(){if(!S)return;const A=accts(),a=cur(),t=et(),open=marketOpen(t)
   $('#tEq').textContent=okE&&T.length?usd(eq):'—';$('#tToday').innerHTML='<span class="'+cls(today)+'">'+sgn(today)+' today</span> <span class="dim">·</span> <span class="'+cls(total)+'">'+sgn(total)+' total</span>';
   const bn=$('#banner');if(!S.paired){bn.className='banner show';bn.innerHTML='<b>Not paired.</b> Open the <a href="/prop/classic">classic view</a> to pair your Mac.'}
   else if(!online){bn.className='banner show';bn.innerHTML='<b>Bot offline.</b> It runs from your Mac Mon–Fri 7:45 AM–4:05 PM ET. Next start <b>'+esc(nextStartTxt(t))+'</b>.'}else bn.className='banner';
-  renderOverview(A,a);renderStrip(A,a,t,open,online);renderLive(a,t);renderDecisions(a);renderStats(a);renderLog();renderCmd(A);
+  renderOverview(A,a);renderGoal(A);renderStrip(A,a,t,open,online);renderLive(a,t);renderDecisions(a);renderStats(a);renderLog();renderCmd(A);
   $('#chartTitle').textContent=a&&isEight(a)&&!sameInst(a)?'MNQ (lead account) · Eightcap trades NDX100 — prices differ':'MNQ · Micro Nasdaq futures';
 }
 function renderStrip(A,a,t,open,online){const tb=todayBars(),last=tb.length?tb[tb.length-1]:null,first=tb.length?tb[0]:null,st=(a&&a.status)||{},cs=st.state||{};
@@ -235,6 +252,23 @@ function renderStrip(A,a,t,open,online){const tb=todayBars(),last=tb.length?tb[t
   const anyPos=A.some(x=>num(x.status.position)),todayEv=evs().filter(x=>x.time&&et(new Date(x.time)).date===t.date),orders=todayEv.filter(x=>x.kind==='buy'||x.kind==='sell'||x.kind==='flat').length;
   $('#cExec').textContent=anyPos?'IN TRADE':'FLAT';$('#cExec').className='pill'+(anyPos?' live':'');
   $('#kExec').innerHTML='<b>'+orders+'</b> today · '+A.map(x=>{const p=num(x.status.position)||0;return esc((x.firm||'Topstep').slice(0,8))+' '+(p>0?'<span class="up">L'+p+'</span>':p<0?'<span class="down">S'+Math.abs(p)+'</span>':'<span class="dim">–</span>')}).join(' · ')}
+const GOAL_DAY=696,SHARE=0.30,SPLIT=0.90,GOAL_BIG=1000000,MAX_FUNDED=5;  // owner's goals (12/18): replace $696/day salary with the 30% share, then $1M
+function fundedSeries(A){const D=(S&&S.daily)||{},by={};for(const x of A){if(kindOf(x)!=='funded')continue;const rows=D[x.account]||{};
+  for(const [d,r] of Object.entries(rows)){const v=num(r.end)-num(r.start);if(Number.isFinite(v))by[d]=(by[d]||0)+v}}
+  return Object.keys(by).sort().map(d=>[d,by[d]])}
+function renderGoal(A){const F=A.filter(x=>kindOf(x)==='funded'),Cb=A.filter(x=>kindOf(x)==='combine'),ser=fundedSeries(A);
+  const avgN=n=>{const L=ser.slice(-n);return L.length?L.reduce((s,r)=>s+r[1],0)/L.length:null};
+  let avg=null,lbl='';if(ser.length>=5){avg=avgN(20);lbl='funded accounts · avg of last '+Math.min(20,ser.length)+' trading days'+(ser.length>20?' (60-day: '+sgn(avgN(60),0)+')':'')}
+  else{let prof=0,days=0;for(const x of F){const e=eqOf(x);if(e==null)continue;prof+=e-startOf(x);days=Math.max(days,(((x.status||{}).state||{}).trade_days||[]).length)}
+    if(F.length&&days){avg=prof/days;lbl='funded accounts · avg per trading day since start ('+days+' day'+(days>1?'s':'')+')'}else lbl='funded accounts · no trading days yet'}
+  const mine=avg==null?null:Math.max(0,avg)*SPLIT*SHARE,pct=mine==null?0:Math.min(100,mine/GOAL_DAY*100);
+  $('#gMine').innerHTML=(mine==null?'—':usd(mine,0))+'<small>/ day</small>';$('#gMineL').textContent='your 30% · '+pct.toFixed(1)+'% of the $'+GOAL_DAY+' a day goal';$('#gBar').style.width=pct.toFixed(1)+'%';
+  $('#gAvg').innerHTML='<span class="'+cls(avg)+'">'+(avg==null?'—':sgn(avg,0))+'</span>';$('#gAvgL').textContent=lbl;
+  $('#gNeed').textContent=usd(GOAL_DAY/(SHARE*SPLIT),0);
+  $('#gAcc').textContent=F.length+' / '+MAX_FUNDED+' · '+Cb.length;$('#gAccL').textContent='funded accounts (max '+MAX_FUNDED+') · combines in progress';
+  let earned=0;for(const x of F){const e=eqOf(x);if(e!=null)earned+=Math.max(0,e-startOf(x))}
+  $('#gMil').textContent=usd(earned,0);$('#gMilL').textContent='earned in funded accounts toward $1,000,000 ('+(earned/GOAL_BIG*100).toFixed(3)+'%)';
+  $('#gNote').textContent='Estimate from funded-account results (Combine profit is not withdrawable). Payouts need 5 winning days of $150+, are capped at 50% of the balance, and Topstep keeps 10%. Recorded days: '+ser.length+'.'}
 const PAYOUT_READY=3500;  // funded: suggested balance before the first payout request
 function renderOverview(A,a){const box=$('#ov');if(!A.length){box.innerHTML='';return}
   box.innerHTML=A.map(x=>{const st=x.status||{},cs=st.state||{},k=kindOf(x),e=eqOf(x),start=startOf(x),ds=dayStartOf(x),prog=e!=null?e-start:null,
