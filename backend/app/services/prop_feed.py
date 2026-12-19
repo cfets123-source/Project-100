@@ -17,6 +17,7 @@ from app.models.models import AppState
 ET = ZoneInfo("America/New_York")
 MAX_EVENTS = 300
 MAX_BARS = 90
+MAX_DAYS = 400  # per account: day-by-day start/end balance kept for the income-vs-goal tile
 MAX_ACCOUNTS = 20
 PUSH_KINDS = {"buy", "sell", "flat", "halt", "pass", "error"}
 COMMAND_TTL_S = 180  # a close request the Mac has not picked up within 3 minutes expires (never acts late)
@@ -89,6 +90,33 @@ def _keep_last_values(prev, latest):
             a["status"] = dict(old["status"], **a["status"])
 
 
+def _record_daily(db, latest):
+    """Day-by-day results per account (start and end balance of each trading day), built from the reports."""
+    daily = _get(db, "prop_daily", {})
+    changed = False
+    for a in latest.get("accounts") or []:
+        st = a.get("status") or {}
+        cs = st.get("state") if isinstance(st.get("state"), dict) else {}
+        day, bal = cs.get("day"), st.get("balance")
+        if not a.get("account") or not isinstance(day, str) or not isinstance(bal, (int, float)):
+            continue
+        pos = st.get("position") or 0
+        end = bal + ((st.get("open_pnl") or 0) if pos else 0)
+        rows = daily.setdefault(a["account"], {})
+        row = rows.get(day) or {}
+        start = cs.get("day_start_balance")
+        new = {"start": start if isinstance(start, (int, float)) else row.get("start", bal), "end": round(end, 2),
+               "kind": st.get("kind") or cs.get("kind") or "", "firm": a.get("firm") or "Topstep"}
+        if new != row:
+            rows[day] = new
+            changed = True
+        if len(rows) > MAX_DAYS:
+            for k in sorted(rows)[:-MAX_DAYS]:
+                rows.pop(k)
+    if changed:
+        _put(db, "prop_daily", daily)
+
+
 def ingest(db, payload: dict, now: dt.datetime | None = None) -> list[dict]:
     """Store the latest status and new events. Returns events that should be pushed to phones."""
     now = now or dt.datetime.now(dt.timezone.utc)
@@ -98,6 +126,7 @@ def ingest(db, payload: dict, now: dt.datetime | None = None) -> list[dict]:
               "contract": str(payload.get("contract") or "")[:40], "accounts": _clean_accounts(payload.get("accounts"))}
     _keep_last_values(_get(db, "prop_latest"), latest)
     _put(db, "prop_latest", latest)
+    _record_daily(db, latest)
     events = _get(db, "prop_events", [])
     seen = {e.get("id") for e in events}
     fresh = []
@@ -156,7 +185,8 @@ def state(db, now: dt.datetime | None = None) -> dict:
     return {"paired": _get(db, "prop_token_hash") is not None, "latest": latest,
             "events": list(reversed(_get(db, "prop_events", [])))[:100],
             "heartbeat_age_s": round(age) if age is not None else None,
-            "online": age is not None and age < 120, "command": _get(db, "prop_command")}
+            "online": age is not None and age < 120, "command": _get(db, "prop_command"),
+            "daily": _get(db, "prop_daily", {})}
 
 
 def missed_start(db, now: dt.datetime | None = None) -> dict | None:
