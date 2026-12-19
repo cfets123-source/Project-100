@@ -187,20 +187,46 @@ def test_feed_keeps_day_by_day_results_for_the_income_goal():
     assert 'id="goalP"' in H and "GOAL_DAY=696" in H and "renderGoal(A)" in H
 
 
-def test_prop_scorecard_ledger_seed_add_delete():
+def test_prop_scorecard_fills_itself_and_recommends_a_split():
     _reset()
     db = SessionLocal()
-    db.query(models.AppState).filter(models.AppState.key == "prop_ledger").delete()
+    for k in ("prop_ledger", "prop_ledger_hidden", "prop_allocations", "prop_daily"):
+        row = db.get(models.AppState, k)
+        if row:
+            db.delete(row)
     db.commit()
+    xfa, cmb = "EXPRESS-V2-DLL-702120-79146789", "50KTC-SKU-V2-DLL-702120-49378521"
+    prop_feed._put(db, "prop_daily", {
+        xfa: {"2026-12-17": {"start": 0, "end": 14.78, "kind": "funded", "firm": "Topstep"},
+              "2026-12-18": {"start": 14.78, "end": 3400.0, "kind": "funded", "firm": "Topstep"},
+              "2026-12-21": {"start": 1700.0, "end": 1750.0, "kind": "funded", "firm": "Topstep"}},
+        cmb: {"2026-12-18": {"start": 50000, "end": 50120, "kind": "combine", "firm": "Topstep"}}})
+    prop_feed._put(db, "prop_latest", {"received_at": "2026-12-21T15:00:00+00:00", "accounts": [
+        {"account": xfa, "firm": "Topstep", "status": {"kind": "funded", "size_k": 50, "state": {}}},
+        {"account": cmb, "firm": "Topstep", "status": {"kind": "combine", "size_k": 50, "state": {}}}]})
+    db.commit()
+    from app.services import prop_ledger
+    led = prop_ledger.entries(db)
+    fees = sorted(e["amount"] for e in led if e["kind"] == "fee")
+    assert fees == [49.0, 49.0, 49.0, 149.0]          # Combine #1 x2 (seed) + Combine #2 + XFA activation (auto)
+    pay = [e for e in led if e["kind"] == "payout"]
+    assert len(pay) == 1 and pay[0]["amount"] == 1530.0 and pay[0]["source"] == "auto"   # 1,700 withdrawn x 90%
+    rec = prop_ledger.recommendation(db)
+    assert rec["total"] == 1530.0 and abs(sum(b["pct"] for b in rec["buckets"]) - 1) < 1e-9
+    assert rec["buckets"][0]["name"].startswith("Bills") and rec["buckets"][0]["pct"] == 0.30
     db.close()
     with TestClient(app) as client:
-        led = client.get("/prop/state").json()["ledger"]
-        assert sum(e["amount"] for e in led if e["kind"] == "fee") == 296.0   # known purchases seeded once
-        e = client.post("/prop/ledger", json={"kind": "payout", "amount": 1200, "date": "2027-01-20", "note": "XFA #1"}).json()
-        assert e["kind"] == "payout" and e["amount"] == 1200.0
-        assert client.post("/prop/ledger", json={"kind": "payout", "amount": -5}).status_code == 400
-        assert client.post("/prop/ledger", json={"kind": "gift", "amount": 5}).status_code == 400
+        st = client.get("/prop/state").json()
+        assert st["recommendation"]["sig"] == rec["sig"]
+        assert client.post("/prop/ledger/approve", json={"sig": "stale"}).status_code == 409
+        a = client.post("/prop/ledger/approve", json={"sig": rec["sig"]}).json()
+        assert a["total"] == 1530.0
+        st = client.get("/prop/state").json()
+        assert st["recommendation"] is None and st["bucket_totals"]["Bills (your income)"] == 459.0
+        assert client.delete("/prop/ledger/" + pay[0]["id"]).json() == {"ok": True}       # a wrong auto entry can be hidden
+        assert all(e["id"] != pay[0]["id"] for e in client.get("/prop/state").json()["ledger"])
+        e = client.post("/prop/ledger", json={"kind": "fee", "amount": 99, "note": "Eightcap"}).json()
         assert client.delete("/prop/ledger/" + e["id"]).json() == {"ok": True}
-        assert client.delete("/prop/ledger/" + e["id"]).status_code == 404
+        assert client.post("/prop/ledger", json={"kind": "gift", "amount": 5}).status_code == 400
     from app.prop_terminal_html import PROP_TERMINAL_HTML as H
-    assert 'id="scoreP"' in H and "PLAN_BUILD" in H and "/prop/ledger" in H
+    assert 'id="scoreP"' in H and "/prop/ledger/approve" in H and "APPROVE THIS SPLIT" in H
