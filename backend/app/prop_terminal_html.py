@@ -49,6 +49,18 @@ select{background:var(--p2);color:var(--ink);border:1px solid var(--line2);borde
 .gk .n{font:700 17px var(--mono)}.gk .l{font:12px var(--sans);color:var(--sub);margin-top:3px}
 .goal .note{grid-column:1/-1;font:12px var(--sans);color:var(--dim);margin-top:-4px}
 @media (max-width:1100px){.goal{grid-template-columns:1fr 1fr}.goal .main{grid-column:1/-1}}
+/* scorecard & payout plan */
+.sc3{display:grid;grid-template-columns:1fr 1.3fr;gap:18px}
+.tot{display:grid;grid-template-columns:repeat(3,1fr);gap:8px}.tot .v{font:700 19px var(--mono)}.tot .l{font:12px var(--sans);color:var(--sub)}
+.verdict{margin-top:10px;font-size:13px}
+.plan .row{display:grid;grid-template-columns:1fr auto auto;gap:10px;align-items:baseline;padding:7px 0;border-bottom:1px solid #ffffff09;font-size:13px}
+.plan .row:last-child{border:0}.plan .row .pc{font:12px var(--mono);color:var(--dim)}.plan .row .am{font:700 13px var(--mono);color:#fff;min-width:84px;text-align:right}
+.plan .row small{display:block;color:var(--dim);font-size:12px}
+.led-form{display:flex;flex-wrap:wrap;gap:6px;margin-top:12px}.led-form input,.led-form select{background:var(--p2);color:var(--ink);border:1px solid var(--line2);border-radius:8px;padding:7px 8px;font:12px var(--mono)}
+.led-form input[name=amount]{width:100px}.led-form input[name=note]{flex:1;min-width:140px}.led-form button{padding:7px 12px;border-radius:8px;border:1px solid var(--gold);color:var(--gold);font:700 12px var(--mono)}
+.ledlist{margin-top:10px;max-height:190px;overflow:auto;font:12px var(--mono)}.ledlist .e{display:grid;grid-template-columns:86px 1fr auto 22px;gap:8px;padding:5px 0;border-bottom:1px solid #ffffff08}
+.ledlist .e .n{color:var(--sub);font-family:var(--sans);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.ledlist .x{color:var(--dim)}.ledlist .x:hover{color:var(--down)}
+@media (max-width:1100px){.sc3{grid-template-columns:1fr}#scoreP{order:4}}
 /* bot strip */
 .strip{display:grid;grid-template-columns:repeat(4,1fr);gap:12px;margin-bottom:12px}
 .sc{padding:11px 14px}.sc .t{display:flex;align-items:center;gap:8px;font:600 11px var(--sans);letter-spacing:.12em;text-transform:uppercase;color:var(--sub)}
@@ -156,6 +168,18 @@ details.panel summary::-webkit-details-marker{display:none}details.panel summary
    <div class="hint">Scroll or pinch to zoom · drag to pan · pick a tool and click on the chart to draw · drawings stay on this device.</div>
   </div>
   <div class="panel" id="decP"><div class="ph"><h3>Hourly decisions · why trade or no trade</h3><span class="r" id="decR"></span></div><div id="decs"></div></div>
+  <div class="panel" id="scoreP"><div class="ph"><h3>Prop scorecard &amp; payout plan</h3><span class="r" id="scR"></span></div>
+   <div class="sc3">
+    <div>
+     <div class="tot"><div><div class="v down" id="scFees">—</div><div class="l">fees paid</div></div><div><div class="v up" id="scPay">—</div><div class="l">payouts received</div></div><div><div class="v" id="scNet">—</div><div class="l">net so far</div></div></div>
+     <div class="verdict" id="scVerdict"></div>
+     <form class="led-form" id="ledForm"><select name="kind"><option value="payout">Payout</option><option value="fee">Fee</option></select><input name="amount" type="number" step="0.01" min="0.01" placeholder="$ amount" required><input name="date" type="date"><input name="note" placeholder="note (e.g. XFA payout #1)"><button type="submit">Add</button></form>
+     <div class="cmd" id="ledMsg"></div>
+     <div class="ledlist" id="ledList"></div>
+    </div>
+    <div class="plan"><div class="ph" style="margin-bottom:4px"><h3 id="planT">Where payouts go</h3></div><div id="planRows"></div><div class="hint" id="planNote"></div></div>
+   </div>
+  </div>
  </div>
 
  <div class="col">
@@ -236,7 +260,7 @@ function render(){if(!S)return;const A=accts(),a=cur(),t=et(),open=marketOpen(t)
   $('#tEq').textContent=okE&&T.length?usd(eq):'—';$('#tToday').innerHTML='<span class="'+cls(today)+'">'+sgn(today)+' today</span> <span class="dim">·</span> <span class="'+cls(total)+'">'+sgn(total)+' total</span>';
   const bn=$('#banner');if(!S.paired){bn.className='banner show';bn.innerHTML='<b>Not paired.</b> Open the <a href="/prop/classic">classic view</a> to pair your Mac.'}
   else if(!online){bn.className='banner show';bn.innerHTML='<b>Bot offline.</b> It runs from your Mac Mon–Fri 7:45 AM–4:05 PM ET. Next start <b>'+esc(nextStartTxt(t))+'</b>.'}else bn.className='banner';
-  renderOverview(A,a);renderGoal(A);renderStrip(A,a,t,open,online);renderLive(a,t);renderDecisions(a);renderStats(a);renderLog();renderCmd(A);
+  renderOverview(A,a);renderGoal(A);renderScore(A);renderLedger();renderStrip(A,a,t,open,online);renderLive(a,t);renderDecisions(a);renderStats(a);renderLog();renderCmd(A);
   $('#chartTitle').textContent=a&&isEight(a)&&!sameInst(a)?'MNQ (lead account) · Eightcap trades NDX100 — prices differ':'MNQ · Micro Nasdaq futures';
 }
 function renderStrip(A,a,t,open,online){const tb=todayBars(),last=tb.length?tb[tb.length-1]:null,first=tb.length?tb[0]:null,st=(a&&a.status)||{},cs=st.state||{};
@@ -269,6 +293,26 @@ function renderGoal(A){const F=A.filter(x=>kindOf(x)==='funded'),Cb=A.filter(x=>
   let earned=0;for(const x of F){const e=eqOf(x);if(e!=null)earned+=Math.max(0,e-startOf(x))}
   $('#gMil').textContent=usd(earned,0);$('#gMilL').textContent='earned in funded accounts toward $1,000,000 ('+(earned/GOAL_BIG*100).toFixed(3)+'%)';
   $('#gNote').textContent='Estimate from funded-account results (Combine profit is not withdrawable). Payouts need 5 winning days of $150+, are capped at 50% of the balance, and Topstep keeps 10%. Recorded days: '+ser.length+'.'}
+/* ---------- prop scorecard & payout plan (owner-entered numbers; nothing is moved by the app) ---------- */
+// Diversified plan for every payout (owner's 30/70 rule, 12/19): 30% bills; the 70% is split so the $1M goal never rides on one strategy.
+const PLAN_BUILD=[['Bills (your income)',0.30,'paid to you'],['Prop growth',0.30,'next Combines, activations, resets, 150K upgrades'],['Long-term investing',0.25,'broad, long-term holdings in a brokerage or retirement account (your choice)'],['Safety reserve',0.15,'covers fees and losing months so fees never come out of bills']];
+const PLAN_FULL=[['Bills (your income)',0.30,'paid to you'],['Own trading account',0.30,'your own futures account: no firm caps, compounds toward $1M'],['Long-term investing',0.30,'broad, long-term holdings in a brokerage or retirement account (your choice)'],['Safety reserve',0.10,'covers fees and losing months']];
+function renderScore(A){const L=(S&&S.ledger)||[],fees=L.filter(e=>e.kind==='fee').reduce((s,e)=>s+num(e.amount),0),pays=L.filter(e=>e.kind==='payout').reduce((s,e)=>s+num(e.amount),0),net=pays-fees;
+  $('#scFees').textContent=usd(fees,0);$('#scPay').textContent=usd(pays,0);$('#scNet').innerHTML='<span class="'+cls(net)+'">'+sgn(net,0)+'</span>';
+  const first=L.length?L.map(e=>e.date).sort()[0]:null,months=first?Math.max(0,(Date.now()-new Date(first+'T12:00:00').getTime())/(30.44*864e5)):0;
+  $('#scR').textContent=L.length+' entries'+(first?' · since '+first:'');
+  $('#scVerdict').innerHTML=net>=0?'<b class="up">The prop route is paying for itself.</b> Keep stacking accounts.':
+    '<b>Still in the investment phase</b> — fees are ahead of payouts. Rule we agreed: if the net is still negative after 3–4 months with all 5 funded slots running, stop buying Combines and send that money to your own account and long-term investing.'+(months?' <span class="dim">('+months.toFixed(1)+' months so far)</span>':'');
+  const funded=A.filter(x=>kindOf(x)==='funded').length,full=funded>=MAX_FUNDED,P=full?PLAN_FULL:PLAN_BUILD,base=pays||1000;
+  $('#planT').textContent='Where payouts go · '+(full?'all 5 funded slots full':'building to 5 funded ('+funded+'/5)');
+  $('#planRows').innerHTML=P.map(r=>'<div class="row"><span>'+esc(r[0])+'<small>'+esc(r[2])+'</small></span><span class="pc">'+Math.round(r[1]*100)+'%</span><span class="am">'+usd(base*r[1],0)+'</span></div>').join('');
+  $('#planNote').textContent=(pays?'Split of the '+usd(pays,0)+' received so far.':'Example: how a $1,000 payout would be split.')+' Once all 5 funded slots are full, Prop growth turns into your own trading account. Plan, not financial advice — you move the money.'}
+let ledList='';function renderLedger(){const L=(S&&S.ledger)||[],key=L.map(e=>e.id).join();if(key===ledList)return;ledList=key;
+  $('#ledList').innerHTML=L.map(e=>'<div class="e"><span class="dim">'+esc(e.date)+'</span><span class="n">'+esc(e.note||(e.kind==='fee'?'fee':'payout'))+'</span><span class="'+(e.kind==='fee'?'down':'up')+'">'+(e.kind==='fee'?'−':'+')+usd(e.amount,2)+'</span><button class="x" data-id="'+esc(e.id)+'" title="Delete">×</button></div>').join('')||'<div class="dim">nothing recorded yet</div>';
+  $$('#ledList .x').forEach(b=>b.onclick=async()=>{if(!confirm('Delete this entry?'))return;try{const r=await fetch('/prop/ledger/'+encodeURIComponent(b.dataset.id),{method:'DELETE',credentials:'same-origin'});if(!r.ok)throw 0}catch(e){$('#ledMsg').textContent='Could not delete — try again.'}ledList='';load()})}
+$('#ledForm').date.value=et().date;
+$('#ledForm').onsubmit=async ev=>{ev.preventDefault();const f=ev.target,body={kind:f.kind.value,amount:+f.amount.value,date:f.date.value,note:f.note.value};
+  try{const r=await fetch('/prop/ledger',{method:'POST',credentials:'same-origin',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});if(!r.ok)throw 0;f.amount.value='';f.note.value='';$('#ledMsg').textContent='Saved.'}catch(e){$('#ledMsg').textContent='Could not save — check the amount and date.'}ledList='';load()};
 const PAYOUT_READY=3500;  // funded: suggested balance before the first payout request
 function renderOverview(A,a){const box=$('#ov');if(!A.length){box.innerHTML='';return}
   box.innerHTML=A.map(x=>{const st=x.status||{},cs=st.state||{},k=kindOf(x),e=eqOf(x),start=startOf(x),ds=dayStartOf(x),prog=e!=null?e-start:null,

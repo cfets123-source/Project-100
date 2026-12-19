@@ -857,8 +857,27 @@ def prop_command_lock(db: Session = Depends(get_db)):
 
 @app.get("/prop/state", dependencies=[Depends(require_dashboard_access)])
 def prop_state(db: Session = Depends(get_db)):
-    from app.services import prop_feed
-    return prop_feed.state(db)
+    from app.services import prop_feed, prop_ledger
+    return dict(prop_feed.state(db), ledger=prop_ledger.entries(db))
+
+
+@app.post("/prop/ledger", dependencies=[Depends(require_dashboard_access)])
+async def prop_ledger_add(request: Request, db: Session = Depends(get_db)):
+    """Owner records a prop fee or a payout (numbers only; nothing is bought or moved)."""
+    from app.services import prop_ledger
+    try:
+        data = await request.json()
+        return prop_ledger.add(db, data if isinstance(data, dict) else {})
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
+@app.delete("/prop/ledger/{entry_id}", dependencies=[Depends(require_dashboard_access)])
+def prop_ledger_delete(entry_id: str, db: Session = Depends(get_db)):
+    from app.services import prop_ledger
+    if not prop_ledger.remove(db, entry_id):
+        raise HTTPException(status_code=404, detail="not found")
+    return {"ok": True}
 
 
 @app.get("/prop", response_class=HTMLResponse)
