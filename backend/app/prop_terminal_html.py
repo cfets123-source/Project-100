@@ -177,7 +177,7 @@ details.panel summary::-webkit-details-marker{display:none}details.panel summary
      <div class="cmd" id="ledMsg"></div>
      <div class="ledlist" id="ledList"></div>
     </div>
-    <div class="plan"><div class="ph" style="margin-bottom:4px"><h3 id="planT">Where payouts go</h3></div><div id="planRows"></div><div class="hint" id="planNote"></div></div>
+    <div class="plan"><div class="ph" style="margin-bottom:4px"><h3 id="planT">Where payouts go</h3></div><div id="planRows"></div><div class="hint" id="planNote"></div><div class="box" id="potBox" style="margin-top:12px"></div></div>
    </div>
   </div>
  </div>
@@ -260,7 +260,7 @@ function render(){if(!S)return;const A=accts(),a=cur(),t=et(),open=marketOpen(t)
   $('#tEq').textContent=okE&&T.length?usd(eq):'—';$('#tToday').innerHTML='<span class="'+cls(today)+'">'+sgn(today)+' today</span> <span class="dim">·</span> <span class="'+cls(total)+'">'+sgn(total)+' total</span>';
   const bn=$('#banner');if(!S.paired){bn.className='banner show';bn.innerHTML='<b>Not paired.</b> Open the <a href="/prop/classic">classic view</a> to pair your Mac.'}
   else if(!online){bn.className='banner show';bn.innerHTML='<b>Bot offline.</b> It runs from your Mac Mon–Fri 7:45 AM–4:05 PM ET. Next start <b>'+esc(nextStartTxt(t))+'</b>.'}else bn.className='banner';
-  renderOverview(A,a);renderGoal(A);renderScore(A);renderLedger();renderStrip(A,a,t,open,online);renderLive(a,t);renderDecisions(a);renderStats(a);renderLog();renderCmd(A);
+  renderOverview(A,a);renderGoal(A);renderScore(A);renderLedger();renderPot();renderStrip(A,a,t,open,online);renderLive(a,t);renderDecisions(a);renderStats(a);renderLog();renderCmd(A);
   $('#chartTitle').textContent=a&&isEight(a)&&!sameInst(a)?'MNQ (lead account) · Eightcap trades NDX100 — prices differ':'MNQ · Micro Nasdaq futures';
 }
 function renderStrip(A,a,t,open,online){const tb=todayBars(),last=tb.length?tb[tb.length-1]:null,first=tb.length?tb[0]:null,st=(a&&a.status)||{},cs=st.state||{};
@@ -312,7 +312,17 @@ function renderScore(A){const L=(S&&S.ledger)||[],fees=L.filter(e=>e.kind==='fee
     $('#planNote').textContent='Plan, not financial advice — you move the money.'}}
 async function approvePlan(ev){const sig=ev.target.dataset.sig;if(!confirm('Approve this split?\nIt records the plan and shows the transfers to make. Nothing moves automatically.'))return;
   try{const r=await fetch('/prop/ledger/approve',{method:'POST',credentials:'same-origin',headers:{'Content-Type':'application/json'},body:JSON.stringify({sig})});if(!r.ok)throw 0;const a=await r.json();
-    $('#ledMsg').innerHTML='<b class="up">Approved.</b> Transfers to make: '+a.buckets.filter(b=>b.amount>0).map(b=>esc(b.name)+' '+usd(b.amount,2)).join(' · ')}catch(e){$('#ledMsg').textContent='The numbers changed — refresh and review again.'}load()}
+    const lt=a.longterm||{};$('#ledMsg').innerHTML='<b class="up">Approved.</b> Your 30% ('+usd((a.buckets[0]||{}).amount,2)+') stays in your bank. '+(lt.usd?(lt.mode==='live'?'Deposit <b>'+usd(lt.usd,2)+'</b> into Alpaca — the app buys '+esc(lt.symbol)+' automatically when it arrives. ':'Paper mode: the app buys '+usd(lt.usd,2)+' of '+esc(lt.symbol)+' with paper money at the next market open. '):'')+'Prop growth and the reserve stay in your bank for the next Combines.'}catch(e){$('#ledMsg').textContent='The numbers changed — refresh and review again.'}load()}
+/* long-term pot (QQQ): approved long-term share, bought and held in Alpaca; never sold by the bot */
+function renderPot(){const P=S&&S.pot,box=$('#potBox');if(!P){box.innerHTML='';return}const live=P.mode==='live',pend=num(P.pending)||0,q=num(P.qty)||0,cost=num(P.cost)||0;
+  const last=(P.history||[]).slice().reverse().find(h=>h.kind==='buy');
+  box.innerHTML='<div class="t">Long-term pot · '+esc(P.symbol)+' · <span class="'+(live?'up':'gold')+'">'+(live?'LIVE':'PAPER')+'</span></div>'+
+   '<p>'+(q?'<b>'+q.toFixed(4)+'</b> shares · cost '+usd(cost,2):'No shares yet')+(pend>=1?' · <b>'+usd(pend,2)+'</b> waiting to be invested'+(live?' (buys when your deposit reaches Alpaca)':' (paper: next market open)'):'')+
+   (last?'<br><span class="dim">last buy '+esc(String(last.at).slice(0,10))+' · '+usd(last.usd,2)+(last.final?'':' (filling)')+'</span>':'')+'</p>'+
+   '<div class="btns" style="grid-template-columns:1fr"><button class="btn '+(live?'close':'lock')+'" id="potMode">'+(live?'SWITCH BACK TO PAPER':'GO LIVE (REAL MONEY)')+'</button></div>'+
+   '<div class="hint">The bot never sells this pot or spends its cash. '+(live?'':'Paper shares are practice; going live starts the real pot from zero.')+'</div>';
+  $('#potMode').onclick=async()=>{const to=live?'paper':'live';if(!confirm(to==='live'?'Go LIVE?\nFrom now on, approved long-term money that you deposit into Alpaca is used to buy '+P.symbol+' with real money and held long-term.':'Switch the long-term pot back to paper?'))return;
+    try{const r=await fetch('/prop/pot/mode',{method:'POST',credentials:'same-origin',headers:{'Content-Type':'application/json'},body:JSON.stringify({mode:to})});if(!r.ok)throw 0}catch(e){$('#ledMsg').textContent='Could not switch — try again.'}load()}}
 let ledList='';function renderLedger(){const L=(S&&S.ledger)||[],key=L.map(e=>e.id).join();if(key===ledList)return;ledList=key;
   $('#ledList').innerHTML=L.map(e=>'<div class="e"><span class="dim">'+esc(e.date)+'</span><span class="n">'+(e.source==='auto'?'<span class="gold">●</span> ':'')+esc(e.note||(e.kind==='fee'?'fee':'payout'))+'</span><span class="'+(e.kind==='fee'?'down':'up')+'">'+(e.kind==='fee'?'−':'+')+usd(e.amount,2)+'</span><button class="x" data-id="'+esc(e.id)+'" title="Delete">×</button></div>').join('')||'<div class="dim">nothing recorded yet</div>';
   $$('#ledList .x').forEach(b=>b.onclick=async()=>{if(!confirm(b.dataset.id.startsWith('auto-')?'Hide this automatic entry (only if it is wrong)?':'Delete this entry?'))return;try{const r=await fetch('/prop/ledger/'+encodeURIComponent(b.dataset.id),{method:'DELETE',credentials:'same-origin'});if(!r.ok)throw 0}catch(e){$('#ledMsg').textContent='Could not delete — try again.'}ledList='';load()})}

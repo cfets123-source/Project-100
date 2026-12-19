@@ -883,6 +883,17 @@ async def prop_ledger_approve(request: Request, db: Session = Depends(get_db)):
         raise HTTPException(status_code=409, detail=str(exc))
 
 
+@app.post("/prop/pot/mode", dependencies=[Depends(require_dashboard_access)])
+async def prop_pot_mode(request: Request, db: Session = Depends(get_db)):
+    """Owner switches the long-term pot between paper and live (live buys real QQQ with deposited payout money)."""
+    from app.services import longterm_pot
+    try:
+        data = await request.json()
+        return longterm_pot.set_mode(db, str((data or {}).get("mode") or ""))
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
 @app.delete("/prop/ledger/{entry_id}", dependencies=[Depends(require_dashboard_access)])
 def prop_ledger_delete(entry_id: str, db: Session = Depends(get_db)):
     from app.services import prop_ledger
