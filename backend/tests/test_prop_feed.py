@@ -170,3 +170,18 @@ def test_previous_terminal_still_reachable():
     with TestClient(app) as client:
         r = client.get("/prop/old", follow_redirects=False)
         assert r.status_code in (200, 303)
+
+
+def test_feed_keeps_day_by_day_results_for_the_income_goal():
+    _reset()
+    db = SessionLocal()
+    acct = {"account": "EXPRESS-1", "status": {"balance": 177.56, "position": 1, "open_pnl": 20.0, "kind": "funded",
+            "state": {"day": "2026-12-18", "day_start_balance": 14.78}}}
+    prop_feed.ingest(db, {"status": {}, "accounts": [acct]})
+    acct["status"].update(balance=200.0, position=0)
+    prop_feed.ingest(db, {"status": {}, "accounts": [acct]})
+    row = prop_feed.state(db)["daily"]["EXPRESS-1"]["2026-12-18"]
+    assert row == {"start": 14.78, "end": 200.0, "kind": "funded", "firm": "Topstep"}
+    db.close()
+    from app.prop_terminal_html import PROP_TERMINAL_HTML as H
+    assert 'id="goalP"' in H and "GOAL_DAY=696" in H and "renderGoal(A)" in H
