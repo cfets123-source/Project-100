@@ -12,12 +12,28 @@ from __future__ import annotations
 import datetime as dt
 import uuid
 
-from app.services.prop_feed import _get, _put
+import json
+
+from app.models.models import AppState   # self-contained: the allocator image does not ship prop_feed
 
 KEY = "longterm_pot"
 SYMBOL = "QQQ"
 MIN_BUY_USD = 1.0
 MODES = ("paper", "live")
+
+
+def _get(db, key, default=None):
+    row = db.get(AppState, key)
+    return json.loads(row.value) if row else default
+
+
+def _put(db, key, value):
+    row = db.get(AppState, key)
+    text = json.dumps(value, default=str)
+    if row is None:
+        db.add(AppState(key=key, value=text))
+    else:
+        row.value = text
 
 
 def pot(db) -> dict:
