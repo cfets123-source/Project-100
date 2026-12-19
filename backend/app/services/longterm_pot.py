@@ -10,11 +10,14 @@ Owner's choice (12/19): QQQ. It starts in paper mode and goes live only when the
 from __future__ import annotations
 
 import datetime as dt
+import json
 import uuid
 
-import json
+from sqlalchemy import text
 
-from app.models.models import AppState   # self-contained: the allocator image does not ship prop_feed
+# Self-contained on purpose: the allocator image predates the AppState model and prop_feed, so the shared
+# app_state table (created by the API) is read and written with plain SQL.
+
 
 KEY = "longterm_pot"
 SYMBOL = "QQQ"
@@ -23,17 +26,14 @@ MODES = ("paper", "live")
 
 
 def _get(db, key, default=None):
-    row = db.get(AppState, key)
-    return json.loads(row.value) if row else default
+    row = db.execute(text("SELECT value FROM app_state WHERE key = :k"), {"k": key}).first()
+    return json.loads(row[0]) if row else default
 
 
 def _put(db, key, value):
-    row = db.get(AppState, key)
-    text = json.dumps(value, default=str)
-    if row is None:
-        db.add(AppState(key=key, value=text))
-    else:
-        row.value = text
+    db.execute(text("INSERT INTO app_state (key, value) VALUES (:k, :v) "
+                    "ON CONFLICT(key) DO UPDATE SET value = excluded.value"),
+               {"k": key, "v": json.dumps(value, default=str)})
 
 
 def pot(db) -> dict:
