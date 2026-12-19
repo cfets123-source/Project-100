@@ -359,7 +359,12 @@ def run_cycle(db: Session, adapter, *, mode: str, capital_cap: float | None = No
     bal = adapter.get_balances()
     pot_out, pot_hold, pot_pending = None, 0.0, 0.0   # long-term pot (approved prop payouts): never traded here
     from app.services import longterm_pot
-    if longterm_pot.reserved(db, mode):
+    try:
+        has_pot = longterm_pot.reserved(db, mode) is not None
+    except Exception as exc:   # no app_state table yet: there is no pot, trade as before
+        db.rollback()
+        has_pot, pot_out = False, {"error": f"{type(exc).__name__}: {exc}"[:200]}
+    if has_pot:
         pq = {}
         try:
             sym = longterm_pot.reserved(db, mode)["symbol"]
