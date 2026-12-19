@@ -222,11 +222,18 @@ def approve(db, sig: str) -> dict:
     allocs.append(a)
     _put(db, ALLOC_KEY, allocs)
     db.commit()
+    from app.services import longterm_pot   # the owner's click authorizes the long-term buy (QQQ) in Alpaca
+    lt = sum(b["amount"] for b in rec["buckets"] if b["name"] == "Long-term investing")
+    pot = longterm_pot.add_pending(db, lt, note=f"approved split {a['id']}")
+    a["longterm"] = {"usd": round(lt, 2), "symbol": pot["symbol"], "mode": pot["mode"]}
     return a
 
 
 def summary(db) -> dict:
     led = entries(db)
     allocs = _get(db, ALLOC_KEY, []) or []
+    from app.services import longterm_pot
+    pot = dict(longterm_pot.pot(db))
+    pot["history"] = (pot.get("history") or [])[-10:]
     return {"ledger": led, "recommendation": recommendation(db, led), "allocations": allocs[-20:],
-            "bucket_totals": _bucket_totals(allocs)}
+            "bucket_totals": _bucket_totals(allocs), "pot": pot}
