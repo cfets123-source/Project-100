@@ -271,3 +271,12 @@ def test_live_allocator_buys_the_longterm_pot_and_never_spends_or_counts_it():
     broker.prices["QQQ"] = 600.0                            # a big QQQ drop: the bot never sells the pot
     w.run_cycle(db, broker, mode="live", now=NOW + dt.timedelta(minutes=1))
     assert all(o.side == "buy" for o in broker.placed if o.symbol == "QQQ")
+
+
+def test_allocator_still_trades_when_the_pot_table_is_missing():
+    db, broker = _db_with_signals(("XLE", "breakout", .5)), FakeAlpaca()
+    from sqlalchemy import text
+    db.execute(text("DROP TABLE app_state"))
+    db.commit()
+    out = w.run_cycle(db, broker, mode="live", now=NOW)
+    assert [b["symbol"] for b in out["buys"]] == ["XLE"]
