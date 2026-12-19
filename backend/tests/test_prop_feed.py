@@ -190,7 +190,7 @@ def test_feed_keeps_day_by_day_results_for_the_income_goal():
 def test_prop_scorecard_fills_itself_and_recommends_a_split():
     _reset()
     db = SessionLocal()
-    for k in ("prop_ledger", "prop_ledger_hidden", "prop_allocations", "prop_daily"):
+    for k in ("prop_ledger", "prop_ledger_hidden", "prop_allocations", "prop_daily", "longterm_pot"):
         row = db.get(models.AppState, k)
         if row:
             db.delete(row)
@@ -220,7 +220,8 @@ def test_prop_scorecard_fills_itself_and_recommends_a_split():
         assert st["recommendation"]["sig"] == rec["sig"]
         assert client.post("/prop/ledger/approve", json={"sig": "stale"}).status_code == 409
         a = client.post("/prop/ledger/approve", json={"sig": rec["sig"]}).json()
-        assert a["total"] == 1530.0
+        assert a["total"] == 1530.0 and a["longterm"]["symbol"] == "QQQ" and a["longterm"]["usd"] == 382.5
+        assert client.get("/prop/state").json()["pot"]["pending"] >= 382.5
         st = client.get("/prop/state").json()
         assert st["recommendation"] is None and st["bucket_totals"]["Bills (your income)"] == 459.0
         assert client.delete("/prop/ledger/" + pay[0]["id"]).json() == {"ok": True}       # a wrong auto entry can be hidden

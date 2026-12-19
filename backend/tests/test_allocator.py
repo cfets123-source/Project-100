@@ -253,3 +253,21 @@ def test_crypto_trades_while_stock_market_closed(monkeypatch):
     out3 = w.run_cycle(db, broker, mode="live", now=sat_night + dt.timedelta(minutes=2))
     assert any(e["symbol"] == "BTC/USD" and e["reason"] == "stop" for e in out3["exits"])
     assert broker.placed[-1].side == "sell" and broker.placed[-1].time_in_force == "gtc"
+
+
+def test_live_allocator_buys_the_longterm_pot_and_never_spends_or_counts_it():
+    from app.services import longterm_pot
+    db, broker = _db_with_signals(("XLE", "breakout", .5), ("AAPL", "trend", .3)), FakeAlpaca()
+    longterm_pot.set_mode(db, "live")
+    longterm_pot.add_pending(db, 1000.0, "approved payout")
+    broker.cash += 1000.0                                  # the owner's deposit arrived
+    out = w.run_cycle(db, broker, mode="live", now=NOW)
+    qqq = [o for o in broker.placed if o.symbol == "QQQ"]
+    assert len(qqq) == 1 and qqq[0].side == "buy" and 1.32 <= qqq[0].quantity <= 1.33   # ~$1,000 of QQQ at 754
+    assert out["longterm_pot"]["bought_usd"] > 990
+    assert out["equity"] < 120                              # allocator sizes on its own ~$104, not +$1,000 of QQQ
+    spent = sum(o.quantity * broker.prices[o.symbol] for o in broker.placed if o.symbol != "QQQ" and o.side == "buy")
+    assert spent < 30                                       # only its own ~$22 cash, never the pot money
+    broker.prices["QQQ"] = 600.0                            # a big QQQ drop: the bot never sells the pot
+    w.run_cycle(db, broker, mode="live", now=NOW + dt.timedelta(minutes=1))
+    assert all(o.side == "buy" for o in broker.placed if o.symbol == "QQQ")
