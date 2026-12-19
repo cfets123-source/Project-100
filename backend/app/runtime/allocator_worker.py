@@ -357,6 +357,22 @@ def run_cycle(db: Session, adapter, *, mode: str, capital_cap: float | None = No
         db.commit()
     exits += crypto_daily_review(db, adapter, mode, quotes)
     bal = adapter.get_balances()
+    pot_out, pot_hold, pot_pending = None, 0.0, 0.0   # long-term pot (approved prop payouts): never traded here
+    from app.services import longterm_pot
+    if longterm_pot.reserved(db, mode):
+        pq = {}
+        try:
+            sym = longterm_pot.reserved(db, mode)["symbol"]
+            pq = (_quotes(adapter, [sym]).get(sym) or {}) if market_open else {}
+            pot_out = longterm_pot.step(db, adapter, mode, market_open=market_open, cash=float(bal.get("cash") or 0),
+                                        ask=pq.get("ask"), floor_qty=floor_qty)
+            if pot_out and pot_out.get("bought_qty"):
+                bal = adapter.get_balances()
+        except Exception as exc:
+            pot_out = {"error": f"{type(exc).__name__}: {exc}"[:200]}
+        r, p = longterm_pot.reserved(db, mode), longterm_pot.pot(db)
+        pot_pending = r["pending"]
+        pot_hold = r["pending"] + (r["qty"] * pq["last"] if pq.get("last") else float(p.get("cost") or 0))
     lots = _open_lots(db, mode)
     held_value = sum(l.quantity * quotes.get(l.symbol, {}).get("last", l.entry_price) for l in lots)
     if capital_cap:  # paper: trade a virtual account of capital_cap, not the $100k paper balance
@@ -366,8 +382,8 @@ def run_cycle(db: Session, adapter, *, mode: str, capital_cap: float | None = No
         equity = capital_cap + realized + (held_value - cost_open)
         cash = max(0.0, capital_cap + realized - cost_open)
     else:
-        equity = float(bal["equity"])
-        cash = max(0.0, min(float(bal["cash"]), float(bal.get("buying_power", bal["cash"]))) - 0.50)
+        equity = float(bal["equity"]) - pot_hold
+        cash = max(0.0, min(float(bal["cash"]), float(bal.get("buying_power", bal["cash"]))) - 0.50 - pot_pending)
     st.peak_equity = max(st.peak_equity or 0.0, equity)
     db.commit()
     buys, rotations = [], []
@@ -419,7 +435,7 @@ def run_cycle(db: Session, adapter, *, mode: str, capital_cap: float | None = No
     return {"mode": mode, "strategy": ALLOCATOR_VERSION, **({} if market_open else {"reason": "market_closed"}),
             "crypto": crypto_ok, "equity": round(equity, 2), "cash": round(cash, 2),
             "open_lots": len(_open_lots(db, mode)), "adopted": adopted, "closed_by_broker": closed,
-            "exits": exits, "rotations": rotations, "buys": buys}
+            "exits": exits, "rotations": rotations, "buys": buys, **({"longterm_pot": pot_out} if pot_out else {})}
 
 
 def main() -> int:
