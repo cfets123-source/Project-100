@@ -31,3 +31,16 @@ def get_db():
         yield db
     finally:
         db.close()
+
+# --- added 2026-12-09 (sqlite-busy-timeout): several bots share this SQLite file; when one is writing, the others now
+# wait up to 30 s instead of failing with "database is locked" (the cause of the account observer's crash on 12/02).
+from sqlalchemy import event as _sa_event
+from sqlalchemy.engine import Engine as _SaEngine
+
+
+@_sa_event.listens_for(_SaEngine, "connect")
+def _sqlite_busy_timeout(dbapi_conn, _record):
+    if type(dbapi_conn).__module__.split(".")[0] == "sqlite3":
+        cur = dbapi_conn.cursor()
+        cur.execute("PRAGMA busy_timeout=30000")
+        cur.close()
