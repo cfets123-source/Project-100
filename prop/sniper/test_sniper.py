@@ -48,3 +48,57 @@ def test_state_survives_restart(tmp_path):
     w = World(); s = S.Sniper(str(tmp_path), w.fetch, w.clock); run(w, s, 61)
     w.price, w.m5 = 1.05, 9_000; s.step(); assert s.open
     s2 = S.Sniper(str(tmp_path), w.fetch, w.clock); assert "MINT1" in s2.open
+
+
+class YoungWorld(World):
+    def __init__(self):
+        super().__init__()
+        self.born = self.t - dt.timedelta(minutes=5)
+        self.btc, self.sol = -0.4, -0.9
+    def fetch(self, url):
+        if "/latest/dex/search" in url:
+            ch = self.btc if "WBTC" in url else self.sol
+            return {"pairs": [{"chainId": "solana", "baseToken": {"symbol": "WBTC" if "WBTC" in url else "SOL"},
+                               "liquidity": {"usd": 1e7}, "priceChange": {"h1": ch}}]}
+        r = super().fetch(url)
+        if "/tokens/v1/solana/" in url and r:
+            r[0]["pairCreatedAt"] = self.born.timestamp() * 1000
+        return r
+
+def test_book_b_top_tier_bet_rides_then_sells_at_25_minutes(tmp_path):
+    w = YoungWorld(); s = S.Sniper(str(tmp_path), w.fetch, w.clock); run(w, s, 11)
+    assert not s.books["A"].open and not s.books["B"].open
+    w.price, w.m5 = 1.05, 9_000                        # 9x surge, liq $50k: top tier
+    s.step(); b = s.books["B"]
+    assert "MINT1" in b.open and abs(b.open["MINT1"]["usd"] - 0.40 * 126.90) < 0.01
+    assert not s.books["A"].open                       # book A needs 60 min of watching
+    w.t += dt.timedelta(minutes=10); w.price = 5.0; s.step()
+    assert "MINT1" in b.open                           # no profit target in book B
+    w.t += dt.timedelta(minutes=16); s.step()
+    assert not b.open and b.counts["wins"] == 1
+    row = list(csv.DictReader(open(tmp_path / "b" / "trades.csv")))[0]
+    assert row["reason"] == "time limit 25 min"
+
+def test_book_b_stop_and_market_filter(tmp_path):
+    w = YoungWorld(); s = S.Sniper(str(tmp_path), w.fetch, w.clock); run(w, s, 11)
+    w.btc = -3.0; w.price, w.m5 = 1.05, 9_000; s.step()
+    assert not s.books["B"].open and "Bitcoin" in list(csv.DictReader(open(tmp_path / "b" / "decisions.csv")))[0]["reason"]
+    w2 = YoungWorld(); s2 = S.Sniper(str(tmp_path / "x"), w2.fetch, w2.clock); run(w2, s2, 11)
+    w2.price, w2.m5 = 1.05, 9_000; s2.step(); assert s2.books["B"].open
+    w2.t += dt.timedelta(minutes=1); w2.price = 0.80; s2.step()
+    assert not s2.books["B"].open and s2.books["B"].counts["losses"] == 1
+
+def test_v1_state_file_is_read_as_book_a(tmp_path):
+    json.dump({"equity": 150.0, "gross": 151.0, "open": {}, "track": {}, "rug": {}, "done": ["X"],
+               "counts": {"setups": 3, "taken": 1, "skipped": 2, "wins": 1, "losses": 0}}, open(tmp_path / "state.json", "w"))
+    w = World(); s = S.Sniper(str(tmp_path), w.fetch, w.clock)
+    assert s.books["A"].equity == 150.0 and s.books["B"].equity == 126.90 and "X" in s.books["A"].done
+
+
+def test_tracking_list_never_fills_up_with_old_tokens(tmp_path, monkeypatch):
+    monkeypatch.setattr(S, "MAX_TRACK", 3)
+    w = World(); s = S.Sniper(str(tmp_path), w.fetch, w.clock)
+    for i in range(5):
+        s.track["OLD%d" % i] = {"first": (w.t - dt.timedelta(hours=5 - i)).isoformat(), "hist": []}
+    s.discover()
+    assert "MINT1" in s.track and len(s.track) == 3 and "OLD0" not in s.track
